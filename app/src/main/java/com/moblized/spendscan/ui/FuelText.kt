@@ -115,4 +115,4 @@ fun pickDetails(pick: FuelPick): String? = when {
 }
 
 /** Under the calendar. */
-const val PICK_HINT = "Tap days to add them up. Tap a week's total to pick the whole week, or the month's to pick all of it."
+const val PICK_HINT = "Tap days to add them up. A week's total, or the month's, picks all of it."

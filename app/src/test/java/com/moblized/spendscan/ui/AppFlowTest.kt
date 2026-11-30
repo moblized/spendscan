@@ -681,7 +681,20 @@ class AppFlowTest {
         return m
     }
 
-    private fun waitUntil(what: () -> Boolean) = compose.waitUntil(timeoutMillis = 15_000, condition = what)
+    /** Waits for the days picked to come to [cents], and shows what they came to instead if they never do. */
+    private fun waitForPick(model: AppModel, cents: Long, days: Int? = null) {
+        try {
+            compose.waitUntil(timeoutMillis = 15_000) {
+                val pick = model.fuelPick.value
+                pick.spentCents == cents && (days == null || pick.days.size == days)
+            }
+        } catch (e: ComposeTimeoutException) {
+            val pick = model.fuelPick.value
+            println("PICK WAS ${pick.spentCents} on ${pick.days.sorted()}")
+            explain("a pick of $cents")
+            throw e
+        }
+    }
 
     @Test
     fun earlierWeeksAndMonthsAndAnyDaysAddUp() {
@@ -715,7 +728,7 @@ class AppFlowTest {
         tap("Last week")
         waitFor("Add up fuel")
         waitFor("Fuel on 7 days", substring = true)
-        waitUntil { model.fuelPick.value.spentCents == 5500L }
+        waitForPick(model, 5500L)
         waitFor("On the days you picked")
         waitFor("Exxon")
         waitFor("Pilot")
@@ -725,16 +738,16 @@ class AppFlowTest {
         waitFor("Pick days to add up")
         waitGone("On the days you picked")
         compose.onNodeWithTag("week ${lastWeek.first}").performClick()
-        waitUntil { model.fuelPick.value.spentCents == 5500L }
+        waitForPick(model, 5500L)
 
         // Any other day adds on, even in another month, and taps off again.
         if (YearMonth.from(lastWeek.last) != YearMonth.from(today)) tapIcon("Next month")
         compose.onNodeWithTag("day $today").performClick()
-        waitUntil { model.fuelPick.value.spentCents == 9500L }
+        waitForPick(model, 9500L)
         waitFor("Fuel on 8 days", substring = true)
         waitFor("3 fill-ups, 30 gal", substring = true)
         compose.onNodeWithTag("day $today").performClick()
-        waitUntil { model.fuelPick.value.spentCents == 5500L }
+        waitForPick(model, 5500L)
 
         // A fill-up opens as its receipt, and coming back keeps the days picked.
         tap("Exxon")
@@ -745,7 +758,8 @@ class AppFlowTest {
 
         tap("Clear")
         waitFor("Pick days to add up")
-        waitUntil { model.fuelPick.value == FuelPick.NONE }
+        waitForPick(model, 0L, days = 0)
+        assertEquals(FuelPick.NONE, model.fuelPick.value)
 
         // The calendar at the top of the Fuel page opens it too.
         tapIcon("Back")
@@ -762,7 +776,7 @@ class AppFlowTest {
         val thisMonth = listOf(today to 4000L, lastWeek.first to 3000L, lastWeek.last to 2500L)
             .filter { YearMonth.from(it.first) == YearMonth.from(today) }
             .sumOf { it.second }
-        waitUntil { model.fuelPick.value.days.size == today.dayOfMonth && model.fuelPick.value.spentCents == thisMonth }
+        waitForPick(model, thisMonth, days = today.dayOfMonth)
     }
 
     private fun pumpPhotoTaken() {

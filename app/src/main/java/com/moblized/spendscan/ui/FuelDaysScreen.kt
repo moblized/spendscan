@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -156,7 +157,7 @@ private fun DayPicker(cal: FuelCalendar, picked: Set<LocalDate>, onToggle: (List
             "All of ${cal.month.name()}",
             Money.format(cal.monthCents),
             Modifier
-                .then(if (wholeMonth) Modifier.background(c.highlighter, RoundedCornerShape(4.dp)) else Modifier)
+                .background(if (wholeMonth) c.highlighter else Color.Transparent, RoundedCornerShape(4.dp))
                 .toggleable(value = wholeMonth, enabled = monthDays.isNotEmpty(), role = Role.Checkbox, onValueChange = { onToggle(monthDays) })
                 .testTag("month ${cal.month}")
                 .padding(horizontal = 8.dp, vertical = 8.dp),
@@ -184,7 +185,7 @@ private fun WeekRow(week: FuelCalendarWeek, today: LocalDate, picked: Set<LocalD
                 .width(WEEK_COLUMN)
                 .height(CELL_HEIGHT)
                 .padding(start = 4.dp, top = 2.dp, bottom = 2.dp)
-                .then(if (whole) Modifier.background(c.highlighter, RoundedCornerShape(4.dp)) else Modifier)
+                .background(if (whole) c.highlighter else Color.Transparent, RoundedCornerShape(4.dp))
                 .toggleable(value = whole, enabled = days.isNotEmpty(), role = Role.Checkbox, onValueChange = { onToggle(days) })
                 .semantics { contentDescription = "Week of ${first.short()}, ${Money.format(week.cents)}" }
                 .testTag("week $first")
@@ -230,14 +231,16 @@ private fun DayCell(d: FuelDay, picked: Boolean, isToday: Boolean, onClick: () -
         modifier
             .height(CELL_HEIGHT)
             .padding(2.dp)
-            .then(
+            // The same modifiers every time, only their colors change, so a tap is never lost while the cell changes.
+            .background(
                 when {
-                    picked -> Modifier.background(c.highlighter, shape)
-                    d.cents > 0 -> Modifier.background(c.paperShade, shape)
-                    else -> Modifier
+                    picked -> c.highlighter
+                    d.cents > 0 -> c.paperShade
+                    else -> Color.Transparent
                 },
+                shape,
             )
-            .then(if (isToday && !picked) Modifier.border(1.dp, c.ink, shape) else Modifier)
+            .border(1.dp, if (isToday && !picked) c.ink else Color.Transparent, shape)
             .toggleable(value = picked, enabled = !d.future, role = Role.Checkbox, onValueChange = { onClick() })
             .semantics { contentDescription = description }
             .testTag("day ${d.date}"),
