@@ -503,6 +503,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val fuelPicked = MutableStateFlow<Set<LocalDate>>(emptySet())
     private val fuelPickMonth = MutableStateFlow(YearMonth.now())
 
+    /** The days picked right now, before what they add up to has been worked out. */
+    internal val pickedFuelDays: Set<LocalDate> get() = fuelPicked.value
+
     val fuelCalendar: StateFlow<FuelCalendar?> = combine(fillUpRows, fuelPickMonth, prefs.fuelCycle, currentDay) { rows, m, cycle, now ->
         withContext(Dispatchers.Default) { FuelCalendar.of(rows, m, RecentFuel.startDay(cycle), now) }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
