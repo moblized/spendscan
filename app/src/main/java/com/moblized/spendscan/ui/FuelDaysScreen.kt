@@ -112,7 +112,7 @@ private fun PickTotals(pick: FuelPick, today: LocalDate) {
             style = Type.figure.copy(color = if (pick.days.isEmpty()) c.inkFaded else c.ink, textAlign = TextAlign.Center),
             maxLines = 1,
             autoSize = TextAutoSize.StepBased(minFontSize = 26.sp, maxFontSize = 56.sp, stepSize = 2.sp),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().testTag("pick total"),
         )
         pickDetails(pick)?.let {
             Text(it, style = Type.small, color = c.inkFaded, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
