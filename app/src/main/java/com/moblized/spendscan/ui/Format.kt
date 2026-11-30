@@ -24,8 +24,14 @@ fun LocalDate.weekday(): String = format(WEEKDAY)
 fun LocalDate.withWeekday(): String = format(WEEKDAY_DATE)
 
 /** "Nov 15 – 21", or "Nov 29 – Dec 5" when it runs into the next month. */
-fun FuelPeriod.range(): String =
-    if (first.month == last.month && first.year == last.year) "${first.short()} \u2013 ${last.format(DAY)}" else "${first.short()} \u2013 ${last.short()}"
+fun FuelPeriod.range(): String = dayRange(first, last)
+
+/** "Nov 15 – 21", "Nov 29 – Dec 5", or just "Nov 15" when it's one day. */
+fun dayRange(first: LocalDate, last: LocalDate): String = when {
+    first == last -> first.short()
+    first.month == last.month && first.year == last.year -> "${first.short()} \u2013 ${last.format(DAY)}"
+    else -> "${first.short()} \u2013 ${last.short()}"
+}
 
 /** What to call it at the top of the page: "November 2026", or "Nov 15 – 21", with the year when it isn't [thisYear]. */
 fun FuelPeriod.title(thisYear: Int): String = when {

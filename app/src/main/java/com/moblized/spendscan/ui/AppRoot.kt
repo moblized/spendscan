@@ -79,6 +79,7 @@ fun AppRoot(
                 is Route.Detail -> DetailRoute(model, route.id)
                 Route.Settings -> SettingsRoute(model)
                 is Route.Calculator -> CalculatorRoute(model, route.forTotal)
+                Route.FuelDays -> FuelDaysRoute(model)
             }
 
             SnackbarHost(
@@ -139,6 +140,7 @@ private fun MonthRoute(model: AppModel, onScan: () -> Unit) {
 @Composable
 private fun FuelRoute(model: AppModel, onPumpPhoto: () -> Unit) {
     val summary by model.fuelSummary.collectAsStateWithLifecycle()
+    val stretches by model.fuelStretches.collectAsStateWithLifecycle()
     val s = summary ?: return
     FuelScreen(
         s = s,
@@ -147,6 +149,26 @@ private fun FuelRoute(model: AppModel, onPumpPhoto: () -> Unit) {
         onAdd = model::addFillUp,
         onPumpPhoto = onPumpPhoto,
         onChangeReset = { model.open(Route.Settings) },
+        stretches = stretches,
+        onByMonth = { model.fuelByMonth.value = it },
+        onStretch = { model.addUpFuelDays(it) },
+        onAddUpDays = { model.addUpFuelDays() },
+    )
+}
+
+@Composable
+private fun FuelDaysRoute(model: AppModel) {
+    val calendar by model.fuelCalendar.collectAsStateWithLifecycle()
+    val pick by model.fuelPick.collectAsStateWithLifecycle()
+    val cal = calendar ?: return
+    FuelDaysScreen(
+        calendar = cal,
+        pick = pick,
+        onToggle = model::toggleFuelDays,
+        onMonth = model::shiftFuelPickMonth,
+        onClear = model::clearFuelDays,
+        onOpen = { model.open(Route.Detail(it)) },
+        onBack = { model.back() },
     )
 }
 

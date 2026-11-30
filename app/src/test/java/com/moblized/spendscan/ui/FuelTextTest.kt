@@ -5,11 +5,16 @@ import com.moblized.spendscan.data.FillUpRow
 import com.moblized.spendscan.data.FuelComparison
 import com.moblized.spendscan.data.FuelCycle
 import com.moblized.spendscan.data.FuelPeriod
+import com.moblized.spendscan.data.FuelPick
 import com.moblized.spendscan.data.FuelReset
 import com.moblized.spendscan.data.FuelSummary
+import com.moblized.spendscan.data.FuelUnits
 import com.moblized.spendscan.data.Money
+import com.moblized.spendscan.data.RecentFuel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -114,5 +119,63 @@ class FuelTextTest {
             "Your fuel totals start again every other Friday. These 2 weeks are Nov 13 – 26.",
             fuelCycleNote(FuelCycle(FuelReset.TWO_WEEKS, friday.toEpochDay()), wednesday),
         )
+    }
+
+    @Test
+    fun recentWeeksAreNamedFromThisOne() {
+        val labels = RecentFuel.weeks(emptyList(), weekly, wednesday).map { stretchLabel(it, wednesday) }
+        assertEquals(
+            listOf("This week", "Last week", "Nov 1 – 7", "Oct 25 – 31", "Oct 18 – 24", "Oct 11 – 17", "Oct 4 – 10", "Sep 27 – Oct 3"),
+            labels,
+        )
+        // Early in January, last year's weeks say which year.
+        val january = LocalDate.of(2027, 1, 6)
+        assertEquals(
+            listOf("This week", "Last week", "Dec 20 – 26, 2026"),
+            RecentFuel.weeks(emptyList(), weekly, january).take(3).map { stretchLabel(it, january) },
+        )
+        assertEquals("Weeks start on Sunday. Tap one to see its days.", stretchListNote(byMonth = false, DayOfWeek.SUNDAY))
+        assertEquals("Weeks start on Friday. Tap one to see its days.", stretchListNote(byMonth = false, DayOfWeek.FRIDAY))
+    }
+
+    @Test
+    fun recentMonthsAreNamedFromThisOne() {
+        assertEquals(
+            listOf("This month", "Last month", "September", "August", "July", "June"),
+            RecentFuel.months(emptyList(), wednesday).map { stretchLabel(it, wednesday) },
+        )
+        val february = LocalDate.of(2027, 2, 10)
+        assertEquals(
+            listOf("This month", "Last month", "December 2026", "November 2026"),
+            RecentFuel.months(emptyList(), february).take(4).map { stretchLabel(it, february) },
+        )
+        assertEquals("Tap one to see its days.", stretchListNote(byMonth = true, DayOfWeek.SUNDAY))
+    }
+
+    private fun fills(vararg fills: Pair<LocalDate, Long>) =
+        fills.mapIndexed { i, (date, cents) -> FillUpRow(FillUp(i + 1L, i + 1L, 10_000, null, null, true, null), "Shell", date.toEpochDay(), cents) }
+
+    @Test
+    fun pickedDaysSayWhatTheyCover() {
+        assertEquals("Pick days to add up", pickTitle(FuelPick.NONE, wednesday))
+        assertNull(pickDetails(FuelPick.NONE))
+
+        val rows = fills(LocalDate.of(2026, 11, 3) to 3500L, LocalDate.of(2026, 11, 18) to 4000L)
+        val one = FuelPick.of(rows, setOf(wednesday))
+        assertEquals("Fuel on Wed, Nov 18", pickTitle(one, wednesday))
+        assertEquals("1 fill-up, 10 gal, ${FuelUnits.pricePerGallon(4000)} a gallon", pickDetails(one))
+
+        val some = FuelPick.of(rows, setOf(LocalDate.of(2026, 11, 3), LocalDate.of(2026, 11, 10), wednesday))
+        assertEquals("Fuel on 3 days, Nov 3 – 18", pickTitle(some, wednesday))
+        assertEquals("2 fill-ups, 20 gal, ${FuelUnits.pricePerGallon(3750)} a gallon", pickDetails(some))
+
+        val across = FuelPick.of(rows, setOf(LocalDate.of(2026, 10, 30), LocalDate.of(2026, 11, 2)))
+        assertEquals("Fuel on 2 days, Oct 30 – Nov 2", pickTitle(across, wednesday))
+        assertEquals("No fill-ups on those days.", pickDetails(across))
+        assertEquals("No fill-ups on that day.", pickDetails(FuelPick.of(rows, setOf(LocalDate.of(2026, 11, 4)))))
+
+        // Days from another year say which.
+        assertEquals("Fuel on Sat, Dec 6, 2025", pickTitle(FuelPick.of(rows, setOf(LocalDate.of(2025, 12, 6))), wednesday))
+        assertEquals("Nov 15", dayRange(sunday, sunday))
     }
 }

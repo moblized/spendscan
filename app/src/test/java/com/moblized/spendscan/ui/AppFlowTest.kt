@@ -27,13 +27,16 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.moblized.spendscan.App
 import com.moblized.spendscan.MainActivity
+import com.moblized.spendscan.data.FillUp
 import com.moblized.spendscan.data.FuelCycle
+import com.moblized.spendscan.data.FuelPick
 import com.moblized.spendscan.data.FuelReset
 import com.moblized.spendscan.data.FuelSummary
 import com.moblized.spendscan.data.FuelType
 import com.moblized.spendscan.data.FuelUnits
 import com.moblized.spendscan.data.Money
 import com.moblized.spendscan.data.Prefs
+import com.moblized.spendscan.data.Receipt
 import com.moblized.spendscan.paperless.FakePaperless
 import com.moblized.spendscan.server.FakeHttpServer
 import com.moblized.spendscan.server.ServerConfig
@@ -54,6 +57,7 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.net.ServerSocket
 import java.time.LocalDate
+import java.time.YearMonth
 
 /** Runs the real app, database and all, the way a person would use it. Only the camera and text reader are left out. */
 @RunWith(RobolectricTestRunner::class)
@@ -669,6 +673,110 @@ class AppFlowTest {
         }
         waitFor("Fuel so far this week")
         waitFor(FuelCycle(FuelReset.WEEK, today.minusDays(1).toEpochDay()).periodOf(today).title(today.year))
+    }
+
+    private fun model(): AppModel {
+        lateinit var m: AppModel
+        scenario.onActivity { m = ViewModelProvider(it)[AppModel::class.java] }
+        return m
+    }
+
+    /** Waits for the days picked to come to [cents], and shows what they came to instead if they never do. */
+    private fun waitForPick(model: AppModel, cents: Long, days: Int? = null) {
+        try {
+            compose.waitUntil(timeoutMillis = 15_000) {
+                val pick = model.fuelPick.value
+                pick.spentCents == cents && (days == null || pick.days.size == days)
+            }
+        } catch (e: ComposeTimeoutException) {
+            val pick = model.fuelPick.value
+            println("PICK WAS ${pick.spentCents} on ${pick.days.sorted()}")
+            explain("a pick of $cents")
+            throw e
+        }
+    }
+
+    @Test
+    fun earlierWeeksAndMonthsAndAnyDaysAddUp() {
+        val today = LocalDate.now()
+        val gas = runBlocking { app.dao.categoriesNow() }.first { it.name == "Gas & auto" }.id
+        fun fillUp(store: String, date: LocalDate, cents: Long) = runBlocking {
+            app.dao.saveReceipt(
+                Receipt(store = store, dateEpochDay = date.toEpochDay(), totalCents = cents, categoryId = gas),
+                emptyList(),
+                FillUp(receiptId = 0, gallonsMilli = 10_000),
+            )
+        }
+        // The page goes by the month, but its weeks start on the day this phone's calendar starts them.
+        val thisWeek = FuelCycle(FuelReset.WEEK, app.prefs.fuelCycle.value.startEpochDay).periodOf(today)
+        val lastWeek = thisWeek.previous()
+        fillUp("Shell", today, 4000)
+        fillUp("Exxon", lastWeek.first, 3000)
+        fillUp("Pilot", lastWeek.last, 2500)
+
+        tap("Fuel")
+        waitFor("Week by week")
+        waitFor("This week")
+        tap("Months")
+        waitFor("Month by month")
+        waitFor("This month")
+        tap("Weeks")
+        waitFor("Week by week")
+
+        // A week from the list opens with all its days picked.
+        val model = model()
+        tap("Last week")
+        waitFor("Add up fuel")
+        waitFor("Fuel on 7 days", substring = true)
+        waitForPick(model, 5500L)
+        waitFor("On the days you picked")
+        waitFor("Exxon")
+        waitFor("Pilot")
+
+        // The week's total takes the whole week away, and brings it back.
+        compose.onNodeWithTag("week ${lastWeek.first}").performClick()
+        waitFor("Pick days to add up")
+        waitGone("On the days you picked")
+        compose.onNodeWithTag("week ${lastWeek.first}").performClick()
+        waitForPick(model, 5500L)
+
+        // Any other day adds on, even in another month, and taps off again.
+        if (YearMonth.from(lastWeek.last) != YearMonth.from(today)) tapIcon("Next month")
+        compose.onNodeWithTag("day $today").performClick()
+        waitForPick(model, 9500L)
+        waitFor("Fuel on 8 days", substring = true)
+        waitFor("3 fill-ups, 30 gal", substring = true)
+        compose.onNodeWithTag("day $today").performClick()
+        waitForPick(model, 5500L)
+
+        // A fill-up opens as its receipt, and coming back keeps the days picked.
+        tap("Exxon")
+        waitFor("Per gallon")
+        tapIcon("Back")
+        waitFor("Add up fuel")
+        assertEquals(5500L, model.fuelPick.value.spentCents)
+
+        tap("Clear")
+        waitFor("Pick days to add up")
+        waitForPick(model, 0L, days = 0)
+        assertEquals(FuelPick.NONE, model.fuelPick.value)
+
+        // The calendar at the top of the Fuel page opens it too.
+        tapIcon("Back")
+        waitFor("Week by week")
+        tapIcon("Add up days")
+        waitFor("Add up fuel")
+        waitFor("Pick days to add up")
+
+        // A month from the list picks every day of it so far.
+        tapIcon("Back")
+        tap("Months")
+        tap("This month")
+        waitFor("Add up fuel")
+        val thisMonth = listOf(today to 4000L, lastWeek.first to 3000L, lastWeek.last to 2500L)
+            .filter { YearMonth.from(it.first) == YearMonth.from(today) }
+            .sumOf { it.second }
+        waitForPick(model, thisMonth, days = today.dayOfMonth)
     }
 
     private fun pumpPhotoTaken() {

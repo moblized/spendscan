@@ -27,6 +27,16 @@ object Money {
         return f.format(cents / 100)
     }
 
+    /** "$84", to the nearest whole unit, for a calendar day where there's only room for a few characters. Never "$0". */
+    @Synchronized
+    fun whole(cents: Long, locale: Locale = Locale.getDefault()): String {
+        val f = NumberFormat.getCurrencyInstance(locale)
+        f.maximumFractionDigits = 0
+        f.minimumFractionDigits = 0
+        val units = ((abs(cents) + 50) / 100).coerceAtLeast(if (cents != 0L) 1L else 0L)
+        return f.format(if (cents < 0) -units else units)
+    }
+
     /** "12.50", for editing and CSV files. */
     fun plain(cents: Long): String {
         val sign = if (cents < 0) "-" else ""
