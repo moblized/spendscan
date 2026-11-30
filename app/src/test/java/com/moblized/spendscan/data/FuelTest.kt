@@ -444,4 +444,129 @@ class FuelTest {
         // Mileage still runs across every fill-up, not just this week's.
         assertEquals(listOf(day(11, 17), day(11, 15)), s.lines.map { it.row.date })
     }
+
+    // Week by week, month by month, and adding up days you pick.
+
+    @Test
+    fun recentWeeksAreListedNewestFirst() {
+        // The page goes by the month, but its weeks still start on the Sunday it counts from.
+        val monthly = FuelCycle(FuelReset.MONTH, day(11, 15).toEpochDay())
+        val weeks = RecentFuel.weeks(threeWeeks(), monthly, wednesday)
+        assertEquals(8, weeks.size)
+        assertEquals(FuelPeriod(FuelReset.WEEK, day(11, 15), day(11, 21)), weeks.first().period)
+        assertEquals(listOf(8000L, 17499L, 1000L, 0L), weeks.take(4).map { it.spentCents })
+        assertEquals(listOf(2, 4, 1, 0), weeks.take(4).map { it.count })
+        assertEquals(listOf(true, false), weeks.take(2).map { it.isCurrent })
+        assertEquals(day(9, 27), weeks.last().period.first)
+        assertEquals(DayOfWeek.SUNDAY, RecentFuel.startDay(monthly))
+    }
+
+    @Test
+    fun recentWeeksStartOnThePaydayPicked() {
+        val fromFriday = FuelCycle(FuelReset.WEEK, day(11, 13).toEpochDay())
+        val weeks = RecentFuel.weeks(threeWeeks(), fromFriday, wednesday)
+        assertEquals(FuelPeriod(FuelReset.WEEK, day(11, 13), day(11, 19)), weeks.first().period)
+        // Friday the 14th, Saturday the 15th and the Wednesday; then the 9th, 11th and 12th; then the 3rd.
+        assertEquals(listOf(17999L, 7500L, 1000L), weeks.take(3).map { it.spentCents })
+        // Every other Friday still makes weeks that start on a Friday.
+        assertEquals(weeks, RecentFuel.weeks(threeWeeks(), fromFriday.copy(reset = FuelReset.TWO_WEEKS), wednesday))
+    }
+
+    @Test
+    fun recentMonthsAreListedNewestFirst() {
+        val rows = threeWeeks() + fill(day(10, 31), 700) + fill(day(6, 2), 1200) + fill(day(5, 30), 999)
+        val months = RecentFuel.months(rows, wednesday)
+        assertEquals(6, months.size)
+        assertEquals(FuelPeriod.month(nov), months.first().period)
+        assertTrue(months.first().isCurrent)
+        assertEquals(listOf(26499L, 700L, 0L, 0L, 0L, 1200L), months.map { it.spentCents })
+        assertEquals(FuelPeriod.month(YearMonth.of(2026, 6)), months.last().period)
+    }
+
+    @Test
+    fun aStretchKnowsItsDays() {
+        val week = fromSunday.periodOf(wednesday)
+        assertEquals((15..21).map { day(11, it) }, week.days())
+        assertEquals(30, FuelPeriod.month(nov).days().size)
+        assertEquals(day(12, 31), FuelPeriod.month(YearMonth.of(2026, 12)).days().last())
+    }
+
+    @Test
+    fun theCalendarShowsWholeWeeks() {
+        val rows = threeWeeks() + fill(day(10, 31), 700)
+        // November 2026 starts on a Sunday, so from Sunday its weeks start on the 1st.
+        val cal = FuelCalendar.of(rows, nov, DayOfWeek.SUNDAY, wednesday)
+        assertEquals(5, cal.weeks.size)
+        assertTrue(cal.weeks.all { it.days.size == 7 })
+        assertEquals(day(11, 1), cal.weeks.first().days.first().date)
+        assertEquals(day(12, 5), cal.weeks.last().days.last().date)
+        assertEquals(listOf(1000L, 17499L, 8000L, 0L, 0L), cal.weeks.map { it.cents })
+        assertEquals(26499L, cal.monthCents)
+        assertTrue(cal.isCurrent)
+        // The 14th had one fill-up for $99.99.
+        val fourteenth = cal.weeks[1].days.last()
+        assertEquals(FuelDay(day(11, 14), 9999, 1, inMonth = true, future = false), fourteenth)
+        // Days after today can't be picked, nor can December's.
+        assertTrue(cal.weeks[2].days.first { it.date == day(11, 19) }.future)
+        assertEquals((15..18).map { day(11, it) }, cal.weeks[2].pickable)
+        assertEquals((1..18).map { day(11, it) }, cal.pickable)
+        assertFalse(cal.weeks.last().days.last().inMonth)
+
+        // From Monday, the first week reaches back into October, and its total counts October's fill-up too.
+        val monday = FuelCalendar.of(rows, nov, DayOfWeek.MONDAY, wednesday)
+        assertEquals(day(10, 26), monday.weeks.first().days.first().date)
+        assertEquals(700L, monday.weeks.first().cents)
+        assertFalse(monday.weeks.first().days.first().inMonth)
+        assertEquals(26499L, monday.monthCents)
+        assertEquals(6, monday.weeks.size)
+
+        // A month that's over has every day to pick.
+        val october = FuelCalendar.of(rows, YearMonth.of(2026, 10), DayOfWeek.SUNDAY, wednesday)
+        assertFalse(october.isCurrent)
+        assertEquals(31, october.pickable.size)
+        assertEquals(700L, october.monthCents)
+    }
+
+    @Test
+    fun pickedDaysAddUp() {
+        val rows = threeWeeks()
+        // Any days at all, not next to each other, and one with nothing on it.
+        val pick = FuelPick.of(rows, setOf(day(11, 3), day(11, 12), day(11, 18), day(11, 4)))
+        assertEquals(8000L, pick.spentCents)
+        assertEquals(3, pick.count)
+        assertEquals(60_000L, pick.gallonsMilli)
+        assertEquals(FuelUnits.paidPerGallon(8000, 60_000), pick.averagePriceMilli)
+        assertEquals(listOf(day(11, 18), day(11, 12), day(11, 3)), pick.lines.map { it.row.date })
+        assertEquals(day(11, 3), pick.first)
+        assertEquals(day(11, 18), pick.last)
+        assertEquals(4, pick.days.size)
+
+        assertEquals(FuelPick.NONE, FuelPick.of(rows, emptySet()))
+        val nothing = FuelPick.of(rows, setOf(day(11, 4)))
+        assertEquals(0L, nothing.spentCents)
+        assertNull(nothing.averagePriceMilli)
+    }
+
+    @Test
+    fun pickingAgainTakesAway() {
+        val today = day(11, 18)
+        // A week running past today only picks up to today.
+        val week = FuelPick.toggle(emptySet(), listOf(day(11, 17), day(11, 18), day(11, 19)), today)
+        assertEquals(setOf(day(11, 17), day(11, 18)), week)
+        assertEquals(emptySet<LocalDate>(), FuelPick.toggle(week, listOf(day(11, 17), day(11, 18), day(11, 19)), today))
+        // Part of a week picked: tapping the week picks the rest of it.
+        assertEquals(week, FuelPick.toggle(setOf(day(11, 17)), listOf(day(11, 17), day(11, 18)), today))
+        assertEquals(setOf(day(11, 17)), FuelPick.toggle(week, listOf(day(11, 18)), today))
+        // Tomorrow on its own does nothing.
+        assertEquals(week, FuelPick.toggle(week, listOf(day(11, 19)), today))
+    }
+
+    @Test
+    fun aDayShowsWholeDollars() {
+        assertEquals("$84", Money.whole(8420, Locale.US))
+        assertEquals("$85", Money.whole(8450, Locale.US))
+        assertEquals("$1", Money.whole(40, Locale.US))
+        assertEquals("$0", Money.whole(0, Locale.US))
+        assertEquals("$1,240", Money.whole(124_000, Locale.US))
+    }
 }

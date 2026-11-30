@@ -40,14 +40,20 @@ import com.moblized.spendscan.data.DayAmount
 import com.moblized.spendscan.data.FillUpLine
 import com.moblized.spendscan.data.FuelPeriod
 import com.moblized.spendscan.data.FuelReset
+import com.moblized.spendscan.data.FuelStretch
 import com.moblized.spendscan.data.FuelSummary
 import com.moblized.spendscan.data.FuelUnits
 import com.moblized.spendscan.data.Money
 import com.moblized.spendscan.ui.theme.LocalSlip
 import com.moblized.spendscan.ui.theme.Type
+import java.time.DayOfWeek
+import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 
-/** What you spend on fuel: the month, week or two weeks on top, then each fill-up, on one slip. */
+/**
+ * What you spend on fuel: the month, week or two weeks on top, then the last few weeks or months, then each fill-up,
+ * on one slip.
+ */
 @Composable
 fun FuelScreen(
     s: FuelSummary,
@@ -57,6 +63,10 @@ fun FuelScreen(
     onPumpPhoto: () -> Unit,
     modifier: Modifier = Modifier,
     onChangeReset: () -> Unit = {},
+    stretches: FuelStretches = FuelStretches(),
+    onByMonth: (Boolean) -> Unit = {},
+    onStretch: (FuelPeriod) -> Unit = {},
+    onAddUpDays: () -> Unit = {},
 ) {
     val c = LocalSlip.current
     Column(modifier.fillMaxSize().statusBarsPadding()) {
@@ -65,6 +75,7 @@ fun FuelScreen(
             CounterIcon(R.drawable.ic_back, "Previous $noun", { onPeriod(s.period.previous()) })
             Text(s.period.title(s.today.year), style = Type.lead, color = c.onCounter, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
             CounterIcon(R.drawable.ic_forward, "Next $noun", { onPeriod(s.period.next()) }, enabled = !s.isCurrent)
+            if (s.allFillUps > 0) CounterIcon(R.drawable.ic_calendar, "Add up days", onAddUpDays)
         }
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             CounterAction("Photo of the pump", onPumpPhoto, Modifier.weight(1.35f), icon = R.drawable.ic_camera)
@@ -96,6 +107,7 @@ fun FuelScreen(
             } else {
                 item { FuelTotals(s) }
                 item { FuelHistory(s, onPeriod) }
+                if (stretches.shown.isNotEmpty()) item { StretchList(stretches, s.today, onByMonth, onStretch, onAddUpDays) }
                 if (s.lines.isEmpty()) {
                     item {
                         Column(Modifier.fillMaxWidth().background(c.paper).padding(horizontal = 20.dp).padding(bottom = 12.dp)) {
@@ -228,6 +240,52 @@ private fun FuelHistory(s: FuelSummary, onPeriod: (FuelPeriod) -> Unit) {
     }
 }
 
+/** The last few weeks or months for the list on the Fuel page, and which of the two it shows. */
+data class FuelStretches(
+    val weeks: List<FuelStretch> = emptyList(),
+    val months: List<FuelStretch> = emptyList(),
+    val byMonth: Boolean = false,
+    val startDay: DayOfWeek = DayOfWeek.SUNDAY,
+) {
+    val shown: List<FuelStretch> get() = if (byMonth) months else weeks
+}
+
+/** What the last few weeks or months came to, newest first, whatever the page itself goes by. Tap one to see its days. */
+@Composable
+private fun StretchList(
+    list: FuelStretches,
+    today: LocalDate,
+    onByMonth: (Boolean) -> Unit,
+    onStretch: (FuelPeriod) -> Unit,
+    onAddUpDays: () -> Unit,
+) {
+    val c = LocalSlip.current
+    Column(Modifier.fillMaxWidth().background(c.paper).padding(horizontal = 20.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (list.byMonth) "Month by month" else "Week by week", style = Type.small, color = c.ink, modifier = Modifier.weight(1f))
+            Chip("Weeks", !list.byMonth, { onByMonth(false) }, onPaper = true)
+            Spacer(Modifier.width(6.dp))
+            Chip("Months", list.byMonth, { onByMonth(true) }, onPaper = true)
+        }
+        Spacer(Modifier.height(6.dp))
+        list.shown.forEach { stretch ->
+            val ink = if (stretch.spentCents > 0) c.ink else c.inkFaded
+            LeaderRow(
+                stretchLabel(stretch, today),
+                Money.format(stretch.spentCents),
+                Modifier.clickable(role = Role.Button) { onStretch(stretch.period) }.padding(vertical = 5.dp),
+                labelColor = ink,
+                amountColor = ink,
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(stretchListNote(list.byMonth, list.startDay), style = Type.small, color = c.inkFaded)
+        Spacer(Modifier.height(8.dp))
+        PaperButton("Add up any days", onAddUpDays, Modifier.fillMaxWidth())
+        SlipRule()
+    }
+}
+
 /** "22.4 gal of diesel at $3.759, 14.8 mpg, 52,310 mi", leaving out whatever wasn't recorded. */
 fun fillUpDetails(line: FillUpLine): String {
     val row = line.row
@@ -251,7 +309,7 @@ fun fillUpDetails(line: FillUpLine): String {
 }
 
 @Composable
-private fun FillUpEntry(line: FillUpLine, onClick: () -> Unit) {
+internal fun FillUpEntry(line: FillUpLine, onClick: () -> Unit) {
     val c = LocalSlip.current
     Column(
         Modifier

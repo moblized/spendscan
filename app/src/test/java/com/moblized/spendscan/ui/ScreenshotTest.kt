@@ -28,7 +28,9 @@ import com.moblized.spendscan.data.Category
 import com.moblized.spendscan.data.Draft
 import com.moblized.spendscan.data.FillUp
 import com.moblized.spendscan.data.FillUpRow
+import com.moblized.spendscan.data.FuelCalendar
 import com.moblized.spendscan.data.FuelCycle
+import com.moblized.spendscan.data.FuelPick
 import com.moblized.spendscan.data.FuelReset
 import com.moblized.spendscan.data.FuelSummary
 import com.moblized.spendscan.data.FuelType
@@ -44,6 +46,7 @@ import com.moblized.spendscan.data.Receipt
 import com.moblized.spendscan.data.ReceiptFilter
 import com.moblized.spendscan.data.ReceiptItem
 import com.moblized.spendscan.data.ReceiptRow
+import com.moblized.spendscan.data.RecentFuel
 import com.moblized.spendscan.data.ThemeChoice
 import com.moblized.spendscan.parse.PumpReader
 import com.moblized.spendscan.parse.ReceiptField
@@ -58,6 +61,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -321,13 +325,56 @@ class ScreenshotTest {
         FillUpRow(FillUp(9, 9, 20_000, null, null), "Shell", nov.minusMonths(5).atDay(9).toEpochDay(), 7000),
     )
 
+    // Weeks from Sunday while the page goes by the month.
+    private fun stretches(byMonth: Boolean = false) = FuelStretches(
+        RecentFuel.weeks(fuelRows, FuelCycle(FuelReset.MONTH, nov.atDay(15).toEpochDay()), today),
+        RecentFuel.months(fuelRows, today),
+        byMonth,
+        DayOfWeek.SUNDAY,
+    )
+
     @Test
-    @Config(qualifiers = "w412dp-h1300dp-xxhdpi")
+    @Config(qualifiers = "w412dp-h1750dp-xxhdpi")
     fun fuel() = shoot("20_fuel") {
         Column(Modifier.fillMaxSize()) {
-            FuelScreen(FuelSummary.of(fuelRows, nov, today), {}, {}, {}, {}, Modifier.weight(1f))
+            FuelScreen(FuelSummary.of(fuelRows, nov, today), {}, {}, {}, {}, Modifier.weight(1f), stretches = stretches())
             BottomBar(Tab.FUEL, {}, {})
         }
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h1750dp-xxhdpi")
+    fun fuelByMonth() = shoot("35_fuel_months", dark = true) {
+        Column(Modifier.fillMaxSize()) {
+            FuelScreen(FuelSummary.of(fuelRows, nov, today), {}, {}, {}, {}, Modifier.weight(1f), stretches = stretches(byMonth = true))
+            BottomBar(Tab.FUEL, {}, {})
+        }
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h1150dp-xxhdpi")
+    fun fuelDays() = shoot("36_fuel_days") {
+        FuelDaysScreen(
+            FuelCalendar.of(fuelRows, nov, DayOfWeek.SUNDAY, today),
+            FuelPick.of(fuelRows, setOf(nov.atDay(2), nov.atDay(7), nov.atDay(8), nov.atDay(9), nov.atDay(10), nov.atDay(11), nov.atDay(12))),
+            {}, {}, {}, {}, {},
+        )
+    }
+
+    @Test
+    fun fuelDaysNothingPicked() = shoot("37_fuel_days_empty", dark = true) {
+        FuelDaysScreen(FuelCalendar.of(fuelRows, nov, DayOfWeek.MONDAY, today), FuelPick.NONE, {}, {}, {}, {}, {})
+    }
+
+    // A narrow phone, to check the week totals still fit beside the days.
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    fun fuelDaysNarrow() = shoot("38_fuel_days_narrow") {
+        FuelDaysScreen(
+            FuelCalendar.of(fuelRows, nov, DayOfWeek.SUNDAY, today),
+            FuelPick.of(fuelRows, setOf(nov.atDay(16))),
+            {}, {}, {}, {}, {},
+        )
     }
 
     @Test

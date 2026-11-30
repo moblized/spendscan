@@ -15,8 +15,10 @@ import com.moblized.spendscan.data.Category
 import com.moblized.spendscan.data.Draft
 import com.moblized.spendscan.data.FALLBACK_CATEGORY
 import com.moblized.spendscan.data.FillUp
+import com.moblized.spendscan.data.FuelCalendar
 import com.moblized.spendscan.data.FuelCycle
 import com.moblized.spendscan.data.FuelPeriod
+import com.moblized.spendscan.data.FuelPick
 import com.moblized.spendscan.data.FuelSummary
 import com.moblized.spendscan.data.ItemHit
 import com.moblized.spendscan.data.ItemStats
@@ -26,6 +28,8 @@ import com.moblized.spendscan.data.Receipt
 import com.moblized.spendscan.data.ReceiptFilter
 import com.moblized.spendscan.data.ReceiptItem
 import com.moblized.spendscan.data.ReceiptRow
+import com.moblized.spendscan.data.RecentFuel
+import com.moblized.spendscan.data.days
 import com.moblized.spendscan.data.PaperlessRun
 import com.moblized.spendscan.data.ThemeChoice
 import com.moblized.spendscan.data.Upload
@@ -62,6 +66,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
@@ -83,6 +88,9 @@ sealed interface Route {
 
     /** [forTotal] means the answer can go into the receipt being reviewed. */
     data class Calculator(val forTotal: Boolean) : Route
+
+    /** Adding up the fuel on days you pick. */
+    data object FuelDays : Route
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -478,6 +486,56 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun setFuelCycle(cycle: FuelCycle) {
         prefs.setFuelCycle(cycle)
         fuelDay.value = null
+    }
+
+    private val fillUpRows = dao.fillUps().shareIn(viewModelScope, SharingStarted.Eagerly, replay = 1)
+
+    /** Whether the Fuel page lists the last few months rather than weeks. */
+    val fuelByMonth = MutableStateFlow(false)
+
+    val fuelStretches: StateFlow<FuelStretches> = combine(fillUpRows, prefs.fuelCycle, currentDay, fuelByMonth) { rows, cycle, now, byMonth ->
+        withContext(Dispatchers.Default) {
+            FuelStretches(RecentFuel.weeks(rows, cycle, now), RecentFuel.months(rows, now), byMonth, RecentFuel.startDay(cycle))
+        }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, FuelStretches())
+
+    // Adding up days you pick. They stay picked until cleared, so opening a fill-up and coming back keeps them.
+    private val fuelPicked = MutableStateFlow<Set<LocalDate>>(emptySet())
+    private val fuelPickMonth = MutableStateFlow(YearMonth.now())
+
+    val fuelCalendar: StateFlow<FuelCalendar?> = combine(fillUpRows, fuelPickMonth, prefs.fuelCycle, currentDay) { rows, m, cycle, now ->
+        withContext(Dispatchers.Default) { FuelCalendar.of(rows, m, RecentFuel.startDay(cycle), now) }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    val fuelPick: StateFlow<FuelPick> = combine(fillUpRows, fuelPicked) { rows, days ->
+        withContext(Dispatchers.Default) { FuelPick.of(rows, days) }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, FuelPick.NONE)
+
+    /** Opens the day picker. Given a week or a month, it starts with all of that picked instead. */
+    fun addUpFuelDays(stretch: FuelPeriod? = null) {
+        val today = LocalDate.now()
+        currentDay.value = today
+        if (stretch != null) {
+            fuelPicked.value = FuelPick.toggle(emptySet(), stretch.days(), today)
+            fuelPickMonth.value = YearMonth.from(minOf(stretch.last, today))
+        } else {
+            fuelPickMonth.value = YearMonth.from(fuelPicked.value.maxOrNull() ?: today)
+        }
+        open(Route.FuelDays)
+    }
+
+    /** Picks these days, or takes them away when they're all picked already. */
+    fun toggleFuelDays(days: List<LocalDate>) {
+        fuelPicked.value = FuelPick.toggle(fuelPicked.value, days, LocalDate.now())
+    }
+
+    fun clearFuelDays() {
+        fuelPicked.value = emptySet()
+    }
+
+    fun shiftFuelPickMonth(by: Long) {
+        val next = fuelPickMonth.value.plusMonths(by)
+        if (!next.isAfter(YearMonth.now())) fuelPickMonth.value = next
     }
 
     // Calculator
