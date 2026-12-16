@@ -14,7 +14,7 @@ import java.time.LocalDate
 import kotlin.math.max
 import kotlin.math.min
 
-enum class ServerProblem { UNREACHABLE, REFUSED, NO_USABLE_ANSWER }
+enum class ServerProblem { UNREACHABLE, REFUSED, NO_SUCH_MODEL, NO_USABLE_ANSWER }
 
 sealed interface ServerOutcome {
     /** [usedPhoto] is false when the model couldn't take images and worked from the phone's text instead. */
@@ -29,7 +29,14 @@ sealed interface ModelList {
 
 /** Talks to your language model server. Every call blocks, so call it off the main thread. */
 class ServerApi {
-    private class HttpFailure(val code: Int) : IOException("HTTP $code")
+    private class HttpFailure(val code: Int, val text: String) : IOException("HTTP $code") {
+        fun mentions(vararg words: String) = words.any { text.contains(it, ignoreCase = true) }
+
+        /** Ollama answers 404 "model not found", Open WebUI 400 "Model not found", vLLM 404 "does not exist". */
+        val isMissingModel: Boolean
+            get() = (code == 404 || code == 400) && mentions("model") &&
+                mentions("not found", "not_found", "does not exist", "doesn't exist", "no such", "unknown model")
+    }
 
     private fun open(config: ServerConfig, path: String, readTimeoutMs: Int): HttpURLConnection =
         (URL(config.apiBase + path).openConnection() as HttpURLConnection).apply {
@@ -41,7 +48,11 @@ class ServerApi {
 
     private fun answer(c: HttpURLConnection): String {
         try {
-            if (c.responseCode !in 200..299) throw HttpFailure(c.responseCode)
+            val code = c.responseCode
+            if (code !in 200..299) {
+                val why = runCatching { c.errorStream?.bufferedReader()?.use { it.readText().take(2000) } }.getOrNull()
+                throw HttpFailure(code, why.orEmpty())
+            }
             return c.inputStream.bufferedReader().use { it.readText() }
         } finally {
             c.disconnect()
@@ -94,6 +105,10 @@ class ServerApi {
     /**
      * Asks the model to read a receipt. Servers and models differ in what they accept, so this starts with the best
      * request and falls back: first without the strict answer format, then without the photo if the model can't see.
+     *
+     * Models that think before they answer, like Qwen 3.5 and Gemma 4, are asked not to, and given room in case the
+     * server doesn't pass that on (Open WebUI doesn't), so the thinking can't use up the answer. A server that
+     * complains about either gets the same request without it.
      */
     fun read(
         config: ServerConfig,
@@ -115,15 +130,41 @@ class ServerApi {
                 add(false to false)
             }
         }
+        var noThinking = true
+        var roomy = true
         for ((usePhoto, useSchema) in attempts) {
-            try {
-                val body = ServerJson.request(config.model, if (usePhoto) images else emptyList(), text, categories, today, useSchema, pump)
-                val receipt = ServerJson.parseResponse(post(config, body), today)
-                if (receipt != null) return ServerOutcome.Read(receipt, usePhoto)
-            } catch (e: HttpFailure) {
-                if (e.code == 401 || e.code == 403) return ServerOutcome.Failed(ServerProblem.REFUSED)
-            } catch (_: IOException) {
-                return ServerOutcome.Failed(ServerProblem.UNREACHABLE)
+            attempt@ while (true) {
+                try {
+                    val body = ServerJson.request(
+                        config.model,
+                        if (usePhoto) images else emptyList(),
+                        text,
+                        categories,
+                        today,
+                        useSchema,
+                        pump,
+                        maxTokens = if (roomy) ROOMY_TOKENS else SNUG_TOKENS,
+                        noThinking = noThinking,
+                    )
+                    val receipt = ServerJson.parseResponse(post(config, body), today)
+                    if (receipt != null) return ServerOutcome.Read(receipt, usePhoto)
+                } catch (e: HttpFailure) {
+                    when {
+                        e.code == 401 || e.code == 403 -> return ServerOutcome.Failed(ServerProblem.REFUSED)
+                        e.isMissingModel -> return ServerOutcome.Failed(ServerProblem.NO_SUCH_MODEL)
+                        noThinking && e.mentions("reasoning", "think") -> {
+                            noThinking = false
+                            continue@attempt
+                        }
+                        roomy && e.mentions("max_tokens", "max_completion_tokens", "context") -> {
+                            roomy = false
+                            continue@attempt
+                        }
+                    }
+                } catch (_: IOException) {
+                    return ServerOutcome.Failed(ServerProblem.UNREACHABLE)
+                }
+                break
             }
         }
         return ServerOutcome.Failed(ServerProblem.NO_USABLE_ANSWER)
@@ -153,6 +194,10 @@ class ServerApi {
     private companion object {
         const val MAX_PAGES = 5
         const val MAX_SIDE = 2000
+
+        // Room for a long receipt's items, plus thinking. A server with a short context window asks for the snug one.
+        const val ROOMY_TOKENS = 16_384
+        const val SNUG_TOKENS = 4_000
         const val CONNECT_TIMEOUT_MS = 6_000
         const val MODELS_TIMEOUT_MS = 15_000
 

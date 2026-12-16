@@ -45,6 +45,7 @@ import com.moblized.spendscan.parse.ReceiptField
 import com.moblized.spendscan.parse.ReceiptParser
 import com.moblized.spendscan.scan.PumpDigits
 import com.moblized.spendscan.scan.ReceiptOcr
+import com.moblized.spendscan.server.ModelKind
 import com.moblized.spendscan.server.ModelList
 import com.moblized.spendscan.server.ServerConfig
 import com.moblized.spendscan.server.ServerMerge
@@ -137,6 +138,14 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     val theme: StateFlow<ThemeChoice> = prefs.theme
     fun setTheme(choice: ThemeChoice) = prefs.setTheme(choice)
 
+    /** Today, kept up to date when the app comes back to the front, since it may have been left open since yesterday. */
+    private val currentDay = MutableStateFlow(LocalDate.now())
+
+    /** Called when the app comes back to the front, in case the day changed while it was away. */
+    fun refreshToday() {
+        currentDay.value = LocalDate.now()
+    }
+
     // Month
     val month = MutableStateFlow(YearMonth.now())
     /** Set when the month slip should feed out again, as when a receipt was just added. */
@@ -160,9 +169,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    /** This calendar month's spending per category, for the Budgets screen. */
-    val spentThisMonth: StateFlow<Map<Long, Long>> = run {
-        val (from, to) = range(YearMonth.now())
+    /** This calendar month's spending per category, for the Budgets screen. It moves on when a new month starts. */
+    val spentThisMonth: StateFlow<Map<Long, Long>> = currentDay.map { YearMonth.from(it) }.distinctUntilChanged().flatMapLatest { m ->
+        val (from, to) = range(m)
         dao.receiptsBetween(from, to).map { rs -> rs.groupBy { it.categoryId }.mapValues { (_, v) -> v.sumOf { it.totalCents } } }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
@@ -216,10 +225,15 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val today = LocalDate.now()
             val photos = app.photos.import(pages)
+            if (photos.isEmpty()) {
+                this@AppModel.reading.value = ReadingStage.NONE
+                message.value = "Couldn't open that picture. Try scanning the receipt instead."
+                return@launch
+            }
             val files = photos.map(app.photos::file)
             val lines = runCatching { ReceiptOcr.read(app, files) }.getOrNull()
-            val rows = withContext(Dispatchers.Default) { lines?.let(ReceiptParser::rows).orEmpty() }
-            val text = if (pump || lines == null) null else withContext(Dispatchers.Default) { ReceiptParser.parse(rows, today) }
+            val rows = withContext(Dispatchers.Default) { lines?.let { runCatching { ReceiptParser.rows(it) }.getOrNull() }.orEmpty() }
+            val text = if (pump || lines == null) null else withContext(Dispatchers.Default) { runCatching { ReceiptParser.parse(rows, today) }.getOrNull() }
 
             // A pump's digits are made of bars, which the text reader can't make out, so they have a reader of their
             // own. It's used for a pump photo, and for a scan with nothing else on it, which may well be a pump.
@@ -264,6 +278,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                     is ServerOutcome.Failed -> note = when (outcome.problem) {
                         ServerProblem.UNREACHABLE -> "Your server didn't answer, so this phone read it."
                         ServerProblem.REFUSED -> "Your server turned down the API key, so this phone read it."
+                        ServerProblem.NO_SUCH_MODEL -> "Your server doesn't have the model ${config.model}, so this phone read it. Pick one in Settings."
                         ServerProblem.NO_USABLE_ANSWER -> "Your server's answer couldn't be used, so this phone read it."
                     }
                     null -> note = "Read by this phone."
@@ -330,17 +345,24 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                             "Connected, but the server didn't list any models. Check that a model is downloaded, or type its name below."
                         }
                     } else {
-                        // Start on a model that can see photos, unless one's already chosen.
+                        // Start on a model that can see photos, unless one's already chosen. The list has those first.
                         val current = prefs.server.value
                         if (current.model.isBlank()) prefs.setServer(current.copy(model = names.first()))
-                        serverStatus.value = if (pathAdded) "Connected. This server keeps its API at /api, so that's been added to the address. Pick a model that can read images."
-                        else "Connected. Pick a model that can read images."
+                        val chosen = prefs.server.value.model
+                        val connected = if (pathAdded) "Connected. This server keeps its API at /api, so that's been added to the address." else "Connected."
+                        serverStatus.value = when {
+                            names.none { ServerModels.same(it, chosen) } -> "$connected This server doesn't have $chosen. Pick one of these instead."
+                            ServerModels.kind(chosen) == ModelKind.OCR -> "$connected $chosen only copies text and can't fill in a receipt. Pick one that reads photos."
+                            names.none { ServerModels.kind(it) == ModelKind.PHOTOS } -> "$connected None of these can read photos, so the model will work from the text this phone reads."
+                            else -> "$connected Pick a model that can read images."
+                        }
                     }
                 }
                 is ModelList.Failed -> serverStatus.value = when (result.problem) {
                     ServerProblem.UNREACHABLE -> "Couldn't reach that address. Check that the server is running and set to accept other devices, and that this phone can get to it."
                     ServerProblem.REFUSED -> if (pathAdded) "Found the server's API at /api and added it to the address, but it turned down that API key."
                     else "The server turned down that API key."
+                    ServerProblem.NO_SUCH_MODEL,
                     ServerProblem.NO_USABLE_ANSWER -> "Something answered at that address, but it didn't list any models. Check the address and port, or type the model's name below."
                 }
             }
@@ -461,12 +483,6 @@ class AppModel(application: Application) : AndroidViewModel(application) {
 
     /** A day in the stretch being looked at. Null is the one today is in, so the page moves on when a new one starts. */
     private val fuelDay = MutableStateFlow<LocalDate?>(null)
-    private val currentDay = MutableStateFlow(LocalDate.now())
-
-    /** Called when the app comes back to the front, in case the day changed while it was away. */
-    fun refreshToday() {
-        currentDay.value = LocalDate.now()
-    }
 
     val fuelSummary: StateFlow<FuelSummary?> = combine(dao.fillUps(), fuelDay, prefs.fuelCycle, currentDay) { rows, day, cycle, now ->
         withContext(Dispatchers.Default) { FuelSummary.of(rows, cycle.periodOf(day ?: now), now) }
@@ -676,7 +692,8 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     val update = MutableStateFlow<AppRelease?>(null)
     val updateProgress = MutableStateFlow<Float?>(null)
     val updateStatus = MutableStateFlow<String?>(null)
-    private var downloaded: File? = null
+    /** The update already downloaded this session, and which version it is. */
+    private var downloaded: Pair<Int, File>? = null
 
     init {
         checkForUpdateIfDue()
@@ -725,16 +742,18 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             updater.openInstallPermission()
             return
         }
-        downloaded?.let {
-            updater.install(it)
-            return
+        downloaded?.let { (version, file) ->
+            if (version == r.versionCode && file.isFile) {
+                updater.install(file)
+                return
+            }
         }
         updateProgress.value = 0f
         viewModelScope.launch {
             val result = runCatching { updater.download(r) { updateProgress.value = it } }
             updateProgress.value = null
             result.onSuccess {
-                downloaded = it
+                downloaded = r.versionCode to it
                 updater.install(it)
             }.onFailure {
                 message.value = "The download didn't finish. Check your connection and try again."

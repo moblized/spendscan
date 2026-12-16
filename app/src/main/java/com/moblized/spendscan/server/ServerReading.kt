@@ -59,15 +59,48 @@ fun isHomeNetworkHost(host: String): Boolean {
     return a == 10 || a == 127 || (a == 192 && b == 168) || (a == 172 && b in 16..31) || (a == 100 && b in 64..127)
 }
 
+/** What a model can do with a receipt, going by its name. In the order they're listed. */
+enum class ModelKind {
+    /** Looks at the photo itself. */
+    PHOTOS,
+
+    /** Works from the text this phone reads off the photo. */
+    TEXT,
+
+    /** Made only to copy the text off a page, like glm-ocr or deepseek-ocr. It can't answer with a receipt's details. */
+    OCR,
+}
+
 object ServerModels {
-    private val VISION = Regex("""vl\b|vl[:-]|vision|llava|gemma[34]|pixtral|moondream|minicpm|paligemma|glm-?4v|ocr|smolvlm|internvl""", RegexOption.IGNORE_CASE)
+    // Families that look at photos. Qwen 3.5 and later, Gemma 3 and later, Llama 4, Mistral Small 3.1 and later and
+    // Ministral 3 do it in their standard versions, with no "vl" or "vision" in the name.
+    private val VISION = Regex(
+        """vl\b|vl[:-]|vision|llava|gemma[34]|pixtral|moondream|minicpm|paligemma|glm-?4(\.\d+)?v|smolvlm|internvl|""" +
+            """qwen3\.[5-9]|qwen[23](\.5)?-?omni|llama-?4|mistral-small-?3\.[1-9]|ministral-?3""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    // "ocr" as its own part of the name: glm-ocr, deepseek-ocr, olmocr, paddleocr-vl. Not "democracy".
+    private val OCR = Regex("""(?<![a-z])ocr|ocr(?![a-z])""", RegexOption.IGNORE_CASE)
     private val NOT_CHAT = Regex("""embed|rerank|whisper|tts""", RegexOption.IGNORE_CASE)
 
-    fun looksLikeVision(name: String) = VISION.containsMatchIn(name)
+    fun kind(name: String): ModelKind = when {
+        OCR.containsMatchIn(name) -> ModelKind.OCR
+        VISION.containsMatchIn(name) -> ModelKind.PHOTOS
+        else -> ModelKind.TEXT
+    }
 
-    /** Leaves out models that can't chat, and puts the ones likely to see photos first. */
+    fun looksLikeVision(name: String) = kind(name) == ModelKind.PHOTOS
+
+    /** Leaves out models that can't chat, and lists the ones that see photos first and the ones that only copy text last. */
     fun tidy(names: List<String>): List<String> =
-        names.filterNot { NOT_CHAT.containsMatchIn(it) }.distinct().sortedWith(compareBy({ !looksLikeVision(it) }, { it.lowercase() }))
+        names.filterNot { NOT_CHAT.containsMatchIn(it) }.distinct().sortedWith(compareBy({ kind(it).ordinal }, { it.lowercase() }))
+
+    /** The same model, allowing for case and for Ollama's ":latest", which it adds when no tag is given. */
+    fun same(a: String, b: String): Boolean {
+        fun plain(n: String) = n.trim().lowercase().removeSuffix(":latest")
+        return plain(a) == plain(b)
+    }
 }
 
 data class ServerItem(val name: String, val quantity: Double, val amountCents: Long)

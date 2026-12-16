@@ -114,7 +114,10 @@ class MainActivity : ComponentActivity() {
 
     /** Uses the phone's own camera app, so this app doesn't need permission to use the camera. */
     private fun takePumpPhoto() {
-        val file = File(File(cacheDir, "pump").apply { mkdirs() }, "pump-${System.currentTimeMillis()}.jpg")
+        val dir = File(cacheDir, "pump").apply { mkdirs() }
+        // Earlier pump photos were copied into the receipts when they were read, so these are left over.
+        dir.listFiles()?.forEach { it.delete() }
+        val file = File(dir, "pump-${System.currentTimeMillis()}.jpg")
         val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
         pumpPhoto = uri
         try {

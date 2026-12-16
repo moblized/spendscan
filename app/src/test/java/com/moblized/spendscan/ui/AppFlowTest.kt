@@ -402,6 +402,58 @@ class AppFlowTest {
 
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aModelTheServerDoesntHaveFallsBackToThePhoneAndSaysWhy() {
+        val http = FakeHttpServer { request ->
+            when (request.path) {
+                "/v1/chat/completions" -> 404 to """{"error":{"message":"model \"qwen3-vl:8b-instruct\" not found, try pulling it first"}}"""
+                else -> 404 to "{}"
+            }
+        }
+        try {
+            app.prefs.setServer(ServerConfig(http.address, model = "qwen3-vl:8b-instruct"))
+            sharePhoto()
+            waitLong("Your server doesn't have the model qwen3-vl:8b-instruct, so this phone read it. Pick one in Settings.")
+            waitFor("Check this receipt")
+        } finally {
+            http.close()
+        }
+    }
+
+    @Test
+    fun aModelTheServerDoesntHaveIsPointedOutInSettings() {
+        val http = fakeServer("{}")
+        try {
+            // Typed in by hand, from a guide, but this server only has the plain qwen3-vl:8b.
+            app.prefs.setServer(ServerConfig(http.address, model = "qwen3-vl:8b-instruct"))
+            tapIcon("Settings")
+            tap("Find models")
+            waitFor("Connected. This server doesn't have qwen3-vl:8b-instruct. Pick one of these instead.")
+            waitFor("This server didn't list that model. Pick one above, or download it on the server first.")
+            // The list says which models look at the photo.
+            waitFor("Read photos")
+            waitFor("Text only. These work from what this phone reads.")
+            tap("qwen3-vl:8b")
+            compose.waitUntil(timeoutMillis = 5_000) { app.prefs.server.value.model == "qwen3-vl:8b" }
+            waitGone("This server didn't list that model. Pick one above, or download it on the server first.")
+        } finally {
+            http.close()
+        }
+    }
+
+    @Test
+    fun aPictureThatCantBeOpenedSaysSo() {
+        scenario.close()
+        val share = Intent(app, MainActivity::class.java)
+            .setAction(Intent.ACTION_SEND)
+            .setType("image/jpeg")
+            .putExtra(Intent.EXTRA_STREAM, Uri.fromFile(File(app.cacheDir, "not-there.jpg")))
+        scenario = ActivityScenario.launch(share)
+        waitFor("Couldn't open that picture. Try scanning the receipt instead.")
+        compose.onAllNodesWithText("Check this receipt").assertCountEquals(0)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     fun aServerThatDoesntAnswerFallsBackToThePhone() {
         // Nothing listens on this port.
         val closed = ServerSocket(0).use { it.localPort }
