@@ -25,13 +25,15 @@ If your phone backs up to Google, Android includes the receipt list in that back
 
 ## Reading scans with your own language model
 
-Any server with an OpenAI-style API works, including Ollama, LM Studio, Open WebUI, llama.cpp and vLLM. For Open WebUI, enter its address and the app adds `/api` itself. Use an API key from Open WebUI's **Settings > Account > API keys**, which an admin has to turn on under **Admin Settings > Authentication** first. Use a model that can read images, such as `qwen3-vl:8b-instruct`. A model that can't see photos still works, from the text the phone read.
+Any server with an OpenAI-style API works, including Ollama, LM Studio, Open WebUI, llama.cpp and vLLM. For Open WebUI, enter its address and the app adds `/api` itself. Use an API key from Open WebUI's **Settings > Account > API keys**, which an admin has to turn on under **Admin Settings > Authentication** first. Use a model that can read images, such as `qwen3.5:9b`, `gemma4:12b` or `qwen3-vl:8b-instruct`. **Find models** groups what your server has into models that read photos, text-only ones, which still work from the text the phone read, and OCR models like `glm-ocr`, which only copy text and can't fill in a receipt. If the model you typed isn't on the server, Settings says so.
+
+Models that think before answering, like Qwen 3.5 and Gemma 4, are asked not to, which Ollama and llama.cpp follow. Open WebUI doesn't pass that on, so they still think there, which works but is slower. To speed them up, turn thinking off for that model in Open WebUI: **Admin Panel > Settings > Models**, edit the model, and set **think (Ollama)** to off under **Advanced Params**.
 
 1. Make the server accept connections from other devices. For Ollama, set `OLLAMA_HOST=0.0.0.0`. For LM Studio, turn on "Serve on Local Network". Allow its port through the computer's firewall.
 2. In SpendScan, open **Settings**, enter the address (for example `http://192.168.1.20:11434`), and tap **Find models**.
 3. Pick a model. New scans now go to your server, and the review screen says who read each one.
 
-If the server doesn't answer, the app says so and uses the phone's reading. Scans can't reach the server from outside your home network unless you give it an address that works from there. Use `https://` for that, and an API key or similar, because these servers usually have no login of their own.
+If the server doesn't answer, or doesn't have the model, the app says so and uses the phone's reading. Scans can't reach the server from outside your home network unless you give it an address that works from there. Use `https://` for that, and an API key or similar, because these servers usually have no login of their own.
 
 ## Keeping your receipts in Paperless-ngx
 
@@ -49,7 +51,7 @@ Each receipt with a photo becomes one PDF document, a page per photo, with:
 - **Tag:** the receipt's category
 - **Total:** a money custom field
 
-Paperless reads the text of each PDF itself, so receipts are searchable there too. Receipts already in the app go first, and new ones go as you save them, in the background, whenever the phone is online. Editing a receipt updates its document; tags and fields you add in Paperless are left alone. Deleting a receipt in the app leaves its document in Paperless. Receipts typed in by hand have no photo, so they stay on the phone.
+Paperless reads the text of each PDF itself, so receipts are searchable there too. If you also run Paperless-AI or paperless-gpt, they'll process these receipts like any new document. Since the app already fills in the title, store, type and category, turn off title, correspondent and document type changes there, or have them skip the Receipt document type, so they don't rename receipts or add a second correspondent for the same store. Editing a receipt in the app puts its own details back either way. Receipts already in the app go first, and new ones go as you save them, in the background, whenever the phone is online. Editing a receipt updates its document; tags and fields you add in Paperless are left alone. Deleting a receipt in the app leaves its document in Paperless. Receipts typed in by hand have no photo, so they stay on the phone.
 
 The phone has to be able to reach Paperless. From outside your home network that means an `https://` address through a reverse proxy or a tunnel. If a login page (Authelia, Authentik and the like) sits in front of Paperless, let `/api` through, since the app signs in with the token instead. If big receipts are turned down as too big, raise the proxy's upload size limit.
 

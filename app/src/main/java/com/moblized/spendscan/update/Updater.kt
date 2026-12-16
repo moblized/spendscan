@@ -68,6 +68,8 @@ class Updater(private val context: Context) {
                             }
                         }
                     }
+                    // A connection that drops can look like the end of the file. Android would call half an APK broken.
+                    if (total > 0 && done != total) throw IOException("The download stopped partway")
                 }
             }
         } finally {

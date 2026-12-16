@@ -73,6 +73,37 @@ class ServerReadingTest {
         assertFalse(ServerModels.looksLikeVision("llama3.2:latest"))
     }
 
+    @Test
+    fun newerModelsThatSeePhotosAreKnown() {
+        // What Open WebUI listed on a real server: Qwen 3.5 and Gemma 4 read photos without saying so in their names.
+        assertEquals(
+            listOf("gemma4:12b", "qwen3.5:9b", "qwen3.5:latest", "qwen2.5:14b"),
+            ServerModels.tidy(listOf("qwen2.5:14b", "qwen3.5:9b", "qwen3.5:latest", "gemma4:12b")),
+        )
+        listOf("qwen3.6:27b", "llama4:scout", "mistral-small3.2:24b", "ministral-3:8b", "glm-4.6v", "qwen2.5-omni:7b", "qwen3-vl:8b-instruct")
+            .forEach { assertEquals(it, ModelKind.PHOTOS, ServerModels.kind(it)) }
+        listOf("qwen3:8b", "qwen2.5:14b", "mistral-small:24b", "llama3.1:8b", "democracy-llm")
+            .forEach { assertEquals(it, ModelKind.TEXT, ServerModels.kind(it)) }
+    }
+
+    @Test
+    fun modelsThatOnlyCopyTextGoLast() {
+        listOf("glm-ocr", "glm-ocr:latest", "deepseek-ocr:3b", "olmocr", "paddleocr-vl:0.9b")
+            .forEach { assertEquals(it, ModelKind.OCR, ServerModels.kind(it)) }
+        // glm-ocr used to come first, as if it were the best pick.
+        assertEquals(
+            listOf("qwen3.5:9b", "llama3.2:latest", "glm-ocr:latest"),
+            ServerModels.tidy(listOf("glm-ocr:latest", "llama3.2:latest", "qwen3.5:9b")),
+        )
+    }
+
+    @Test
+    fun theSameModelUnderAnotherName() {
+        assertTrue(ServerModels.same("qwen3.5", "qwen3.5:latest"))
+        assertTrue(ServerModels.same("Qwen3.5:9B ", "qwen3.5:9b"))
+        assertFalse(ServerModels.same("qwen3-vl:8b-instruct", "qwen3-vl:8b"))
+    }
+
     private val phone = ReceiptParser.parse(
         listOf("KROGER", "MILK 3.49", "BREAD 2.99", "SUBTOTAL 6.48", "TAX 0.45", "TOTAL 6.93", "VISA 6.93", "11/02/2026"),
         today,

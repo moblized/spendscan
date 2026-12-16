@@ -6,6 +6,7 @@ import com.moblized.spendscan.data.Money
 import com.moblized.spendscan.parse.ReceiptParser
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.time.LocalDate
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -47,6 +48,8 @@ object ServerJson {
         today: LocalDate,
         useSchema: Boolean,
         pump: Boolean = false,
+        maxTokens: Int = 4_000,
+        noThinking: Boolean = false,
     ): String {
         val text = if (pump) ServerPrompt.pump(phoneText, categories, today)
         else ServerPrompt.user(pagesBase64.isNotEmpty(), phoneText, categories, today)
@@ -62,13 +65,15 @@ object ServerJson {
             .put("model", model)
             .put("stream", false)
             .put("temperature", 0)
-            .put("max_tokens", 4000)
+            .put("max_tokens", maxTokens)
             .put(
                 "messages",
                 JSONArray()
                     .put(JSONObject().put("role", "system").put("content", ServerPrompt.SYSTEM))
                     .put(JSONObject().put("role", "user").put("content", content)),
             )
+        // Ollama and llama.cpp take this to mean no thinking. Others ignore it, or say they don't know it.
+        if (noThinking) body.put("reasoning_effort", "none")
         if (useSchema) {
             body.put(
                 "response_format",
@@ -99,13 +104,39 @@ object ServerJson {
         return parseReceipt(content, today)
     }
 
+    private val THINKING = Regex("""<(think|thinking|reasoning)>.*?</\1>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val DETAILS = Regex("""<details[^>]*>.*?</details>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val RECEIPT_KEYS = listOf("store", "total", "items", "gallons")
+
+    /**
+     * The receipt in what the model wrote. Usually that's all one JSON object, perhaps in a code fence. Thinking
+     * written out before it can hold braces of its own, so failing that, the object is the one that ends the answer.
+     */
+    private fun receiptObject(text: String): JSONObject? {
+        val end = text.lastIndexOf('}')
+        if (end < 0) return null
+        var start = text.indexOf('{')
+        while (start in 0 until end) {
+            wholeObject(text.substring(start, end + 1))
+                ?.takeIf { o -> RECEIPT_KEYS.any(o::has) }
+                ?.let { return it }
+            start = text.indexOf('{', start + 1)
+        }
+        return null
+    }
+
+    /** The text as one JSON object and nothing after it. JSONObject alone stops at the end of the first one it finds. */
+    private fun wholeObject(text: String): JSONObject? = runCatching {
+        val t = JSONTokener(text)
+        val v = t.nextValue()
+        if (v is JSONObject && !t.more()) v else null
+    }.getOrNull()
+
     /** Reads the JSON a model wrote, which may come wrapped in thinking or a code fence. */
     fun parseReceipt(content: String, today: LocalDate): ServerReceipt? {
-        val cleaned = content.replace(Regex("""<think>.*?</think>""", RegexOption.DOT_MATCHES_ALL), "")
-        val start = cleaned.indexOf('{')
-        val end = cleaned.lastIndexOf('}')
-        if (start < 0 || end <= start) return null
-        val o = runCatching { JSONObject(cleaned.substring(start, end + 1)) }.getOrNull() ?: return null
+        // Open WebUI can hand thinking back as a <details> block.
+        val cleaned = content.replace(THINKING, "").replace(DETAILS, "")
+        val o = receiptObject(cleaned) ?: return null
 
         val items = ArrayList<ServerItem>()
         o.optJSONArray("items")?.let { list ->

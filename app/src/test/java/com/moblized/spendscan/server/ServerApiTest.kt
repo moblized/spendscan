@@ -86,6 +86,9 @@ class ServerApiTest {
         val sent = requests.single()
         assertEquals("qwen3-vl:8b", sent.getString("model"))
         assertEquals(false, sent.getBoolean("stream"))
+        // Thinking models are asked not to, and given room in case they do anyway.
+        assertEquals("none", sent.getString("reasoning_effort"))
+        assertEquals(16_384, sent.getInt("max_tokens"))
         assertEquals("json_schema", sent.getJSONObject("response_format").getString("type"))
         val content = sent.getJSONArray("messages").getJSONObject(1).getJSONArray("content")
         assertTrue(content.getJSONObject(0).getString("text").contains("Groceries, Other"))
@@ -118,9 +121,47 @@ class ServerApiTest {
     }
 
     @Test
-    fun aMissingModelCountsAsNoAnswer() {
-        respond = { 404 to "model not found" }
+    fun aMissingModelIsSaidSoRightAway() {
+        // Ollama's way of putting it.
+        respond = { 404 to "model \\\"qwen3-vl:8b-instruct\\\" not found, try pulling it first" }
+        assertEquals(ServerOutcome.Failed(ServerProblem.NO_SUCH_MODEL), read())
+        assertEquals(1, requests.size)
+        // Open WebUI's.
+        requests.clear()
+        respond = { 400 to "Model not found" }
+        assertEquals(ServerOutcome.Failed(ServerProblem.NO_SUCH_MODEL), read())
+        // A page that isn't there at all isn't a missing model.
+        requests.clear()
+        respond = { 404 to "Not Found" }
         assertEquals(ServerOutcome.Failed(ServerProblem.NO_USABLE_ANSWER), read())
+    }
+
+    @Test
+    fun aServerThatDoesntKnowAboutThinkingIsAskedAgainWithout() {
+        respond = { r -> if (r.has("reasoning_effort")) 400 to "Unrecognized request argument supplied: reasoning_effort" else 200 to goodAnswer }
+        val outcome = read() as ServerOutcome.Read
+        assertTrue(outcome.usedPhoto)
+        assertEquals(2, requests.size)
+        assertFalse(requests[1].has("reasoning_effort"))
+        assertTrue(requests[1].has("response_format"))
+    }
+
+    @Test
+    fun aServerWithAShortContextGetsASmallerAsk() {
+        respond = { r ->
+            if (r.getInt("max_tokens") > 8_000) 400 to "This model's maximum context length is 8192 tokens. However, you requested 16384 tokens."
+            else 200 to goodAnswer
+        }
+        assertTrue(read() is ServerOutcome.Read)
+        assertEquals(listOf(16_384, 4_000), requests.map { it.getInt("max_tokens") })
+    }
+
+    @Test
+    fun complaintsOnlyChangeTheAskOnce() {
+        respond = { 400 to "reasoning_effort and context are both wrong" }
+        assertEquals(ServerOutcome.Failed(ServerProblem.NO_USABLE_ANSWER), read())
+        // The four usual attempts, plus one each to drop the two settings.
+        assertEquals(6, requests.size)
     }
 
     @Test
@@ -255,6 +296,12 @@ class ServerApiTest {
         assertNull(parse("""{"total":-5}"""))
         assertNull(parse("no json here"))
         assertNull(parse("""{"total":6.93"""))
+        // Thinking written out with no tags, braces and all, before the answer.
+        assertEquals(693L, parse("""I need {store, total}. A first try: {"total": 9.99} is wrong. Final: {"store":"Kroger","total":6.93,"items":[{"name":"Milk","quantity":1,"amount":3.49}]}""")?.totalCents)
+        // Open WebUI can send thinking back as a details block.
+        assertEquals(693L, parse("""<details type="reasoning" done="true"><summary>Thought</summary>{draft}</details>{"total":6.93}""")?.totalCents)
+        // Thinking that ran out before any answer has nothing to read.
+        assertNull(parse("""<think>The total is {probably} 6.93 but"""))
 
         val r = parse("""{"store":"null","total":5,"tip":"","discount":-1.50,"date":"11/02/26","items":[{"name":"Tea","amount":"3.50"},{"name":"","amount":1},{"name":"No price"}]}""")!!
         assertNull(r.store)

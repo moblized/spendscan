@@ -269,7 +269,19 @@ class ScreenshotTest {
         SettingsScreen(
             ThemeChoice.SYSTEM, {}, 14, {}, "1.0.1", null, {},
             ServerConfig("http://192.168.1.20:11434", model = "qwen3-vl:8b"), {},
-            listOf("gemma3:12b", "qwen3-vl:8b", "llama3.2:latest"), "Connected. Pick a model that can read images.", {},
+            listOf("gemma4:12b", "qwen3-vl:8b", "qwen3.5:9b", "llama3.2:latest", "glm-ocr:latest"), "Connected. Pick a model that can read images.", {},
+        )
+    }
+
+    // The model typed in isn't one the server has, as when copied from a guide.
+    @Test
+    @Config(qualifiers = "w412dp-h1300dp-xxhdpi")
+    fun settingsModelNotOnServer() = shoot("39_settings_model_missing") {
+        SettingsScreen(
+            ThemeChoice.SYSTEM, {}, 14, {}, "1.0.1", null, {},
+            ServerConfig("https://openwebui.example.org/api", key = "sk-1", model = "qwen3-vl:8b-instruct"), {},
+            listOf("gemma4:12b", "qwen3.5:9b", "qwen3.5:latest", "qwen2.5:14b"),
+            "Connected. This server doesn't have qwen3-vl:8b-instruct. Pick one of these instead.", {},
         )
     }
 

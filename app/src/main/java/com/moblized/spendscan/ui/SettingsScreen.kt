@@ -36,7 +36,9 @@ import com.moblized.spendscan.data.ThemeChoice
 import com.moblized.spendscan.data.UploadCounts
 import com.moblized.spendscan.paperless.PaperlessConfig
 import com.moblized.spendscan.paperless.SyncProblem
+import com.moblized.spendscan.server.ModelKind
 import com.moblized.spendscan.server.ServerConfig
+import com.moblized.spendscan.server.ServerModels
 import com.moblized.spendscan.ui.theme.LocalSlip
 import com.moblized.spendscan.ui.theme.Type
 import java.time.LocalDate
@@ -222,16 +224,39 @@ private fun ServerSection(
         Spacer(Modifier.height(6.dp))
         Text(status, style = Type.small, color = c.ink)
     }
-    if (models.isNotEmpty()) {
-        Spacer(Modifier.height(8.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            models.forEach { name ->
-                Chip(name, server.model == name, { onServer(server.copy(model = name)) }, onPaper = true)
+    // Grouped, so it's plain which models look at the photo and which can't fill in a receipt at all.
+    val groups = models.groupBy(ServerModels::kind)
+    ModelKind.entries.forEach { kind ->
+        val names = groups[kind].orEmpty()
+        if (names.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Text(modelGroupLabel(kind), style = Type.small, color = c.inkFaded)
+            Spacer(Modifier.height(4.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                names.forEach { name ->
+                    Chip(name, server.model == name, { onServer(server.copy(model = name)) }, onPaper = true)
+                }
             }
         }
     }
     Spacer(Modifier.height(10.dp))
-    PaperField("Model", server.model, { onServer(server.copy(model = it.trim())) }, placeholder = "qwen3-vl:8b")
+    PaperField("Model", server.model, { onServer(server.copy(model = it.trim())) }, placeholder = "qwen3.5:9b")
+    // A name typed in by hand that the server didn't list won't work, and scans would quietly fall back to the phone.
+    if (models.isNotEmpty() && server.model.isNotBlank() && models.none { ServerModels.same(it, server.model) }) {
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "This server didn't list that model. Pick one above, or download it on the server first.",
+            style = Type.small,
+            color = c.onHighlighter,
+            modifier = Modifier.background(c.highlighter, RoundedCornerShape(3.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+fun modelGroupLabel(kind: ModelKind): String = when (kind) {
+    ModelKind.PHOTOS -> "Read photos"
+    ModelKind.TEXT -> "Text only. These work from what this phone reads."
+    ModelKind.OCR -> "Only copy text off a page, so they can't fill in a receipt."
 }
 
 /** How often the Fuel page starts over, and from which day. */
