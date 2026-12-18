@@ -35,6 +35,8 @@ import com.moblized.spendscan.data.Bill
 import com.moblized.spendscan.data.Bills
 import com.moblized.spendscan.data.Category
 import com.moblized.spendscan.data.Money
+import com.moblized.spendscan.ui.theme.LocalSlip
+import com.moblized.spendscan.ui.theme.Type
 import java.time.LocalDate
 import java.time.YearMonth
 
