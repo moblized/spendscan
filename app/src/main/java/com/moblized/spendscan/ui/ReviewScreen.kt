@@ -343,7 +343,8 @@ private fun DatesEditor(draft: Draft, onChange: (Draft) -> Unit) {
             Chip("None", current == null, { set(null) }, onPaper = true)
             presets.forEach { (name, day) -> Chip(name, current == day, { set(day) }, onPaper = true) }
             val custom = current != null && presets.none { it.second == current }
-            Chip(if (custom) current!!.short() else "Pick a date", custom, { picking = label }, onPaper = true)
+            val customName = current?.let { if (it.year == bought.year) it.short() else it.full() }
+            Chip(if (custom) customName!! else "Pick a date", custom, { picking = label }, onPaper = true)
         }
     }
 
