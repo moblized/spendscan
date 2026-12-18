@@ -34,6 +34,9 @@ class ExtrasTest {
     private fun receipt(id: Long, total: Long, category: Long = 1, day: LocalDate = today, store: String = "Walmart") =
         Receipt(id = id, store = store, dateEpochDay = day.toEpochDay(), totalCents = total, categoryId = category)
 
+    /** Money as this computer writes it: plain test runs have no currency sign for the default locale. */
+    private fun m(cents: Long) = Money.format(cents)
+
     private fun split(receiptId: Long, category: Long, cents: Long) = ReceiptSplit(receiptId = receiptId, categoryId = category, amountCents = cents)
 
     // Splits
@@ -123,8 +126,8 @@ class ExtrasTest {
         val filter = ReceiptFilter(business = true)
         assertFalse(filter.isEmpty)
         assertEquals(listOf(1L), receipts.map { ReceiptRow(it, 0) }.filter { filter.matches(it, emptySet()) }.map { it.receipt.id })
-        assertEquals("$30.00 this month, $1,240.00 so far in 2026", businessLine(3_000, 124_000, 2026, true))
-        assertEquals("$0.00 this month, $500.00 in 2025", businessLine(0, 50_000, 2025, false))
+        assertEquals("${m(3_000)} this month, ${m(124_000)} so far in 2026", businessLine(3_000, 124_000, 2026, true))
+        assertEquals("${m(0)} this month, ${m(50_000)} in 2025", businessLine(0, 50_000, 2025, false))
     }
 
     @Test
@@ -222,7 +225,7 @@ class ExtrasTest {
         assertEquals("On the 1st of each month", billDay(1))
         assertEquals("On the 31st, or the last day of a shorter month", billDay(31))
         assertEquals("Rent, on the 1st", billLabel(bill(1)))
-        assertEquals("Next on Jan 1, for $1,200.00.", billNext(bill(1, last = LocalDate.of(2026, 12, 1)), today))
+        assertEquals("Next on Jan 1, for ${m(120_000)}.", billNext(bill(1, last = LocalDate.of(2026, 12, 1)), today))
     }
 
     // Return and warranty dates
@@ -259,7 +262,7 @@ class ExtrasTest {
         assertEquals("Return by Mon, Dec 21, in 3 days", dateLine("Return by", LocalDate.of(2026, 12, 21), today))
         assertEquals("Return by Fri, Dec 18, today", dateLine("Return by", today, today))
         assertEquals("Return by Thu, Dec 17, passed", dateLine("Return by", today.minusDays(1), today))
-        assertEquals("Groceries gets the rest: $62.20", splitRestText("Groceries", 6_220))
-        assertEquals("The parts come to $5.80 more than the total.", splitRestText("Groceries", -580))
+        assertEquals("Groceries gets the rest: ${m(6_220)}", splitRestText("Groceries", 6_220))
+        assertEquals("The parts come to ${m(580)} more than the total.", splitRestText("Groceries", -580))
     }
 }
