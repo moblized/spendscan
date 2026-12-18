@@ -217,8 +217,8 @@ class LogicTest {
         assertEquals("", Csv.cell(null))
         val receipt = r("Joe's, Inc", LocalDate.of(2026, 11, 2), 1250, 1).copy(id = 3, taxCents = 50, payment = "Visa 4242")
         val csv = Csv.receipts(listOf(receipt), cats).trim().split("\r\n")
-        assertEquals("Date,Store,Category,Total,Subtotal,Tax,Tip,Discount,Paid with,Note", csv[0])
-        assertEquals("2026-11-02,\"Joe's, Inc\",Groceries,12.50,,0.50,,,Visa 4242,", csv[1])
+        assertEquals("Date,Store,Category,Total,Subtotal,Tax,Tip,Discount,Paid with,Note,Business,Split,Return by,Warranty until", csv[0])
+        assertEquals("2026-11-02,\"Joe's, Inc\",Groceries,12.50,,0.50,,,Visa 4242,,,,,", csv[1])
         val items = Csv.items(
             listOf(receipt),
             listOf(ReceiptItem(receiptId = 3, name = "Milk", quantity = 2.0, amountCents = 700), ReceiptItem(receiptId = 99, name = "Gone", amountCents = 1)),

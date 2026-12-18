@@ -1,5 +1,6 @@
 package com.moblized.spendscan.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -36,10 +37,53 @@ data class Receipt(
     /** The text as the phone read it. */
     val rawText: String? = null,
     val createdAt: Long = 0,
+    /** Counted as a business expense, for taxes. */
+    @ColumnInfo(defaultValue = "0") val business: Boolean = false,
+    /** The last day it can go back to the store. */
+    val returnByEpochDay: Long? = null,
+    /** The last day its warranty covers it. */
+    val warrantyUntilEpochDay: Long? = null,
+    /** The repeating bill that added it, if one did. */
+    val billId: Long? = null,
 ) {
     val date: LocalDate get() = LocalDate.ofEpochDay(dateEpochDay)
     val photoList: List<String> get() = photos.lines().filter { it.isNotBlank() }
+    val returnBy: LocalDate? get() = returnByEpochDay?.let(LocalDate::ofEpochDay)
+    val warrantyUntil: LocalDate? get() = warrantyUntilEpochDay?.let(LocalDate::ofEpochDay)
 }
+
+/**
+ * Part of a receipt's total that counts toward another category, like the cleaning supplies on a grocery run. The
+ * receipt's own category gets whatever's left.
+ */
+@Entity(
+    tableName = "splits",
+    foreignKeys = [ForeignKey(entity = Receipt::class, parentColumns = ["id"], childColumns = ["receiptId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("receiptId")],
+)
+data class ReceiptSplit(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val receiptId: Long,
+    val categoryId: Long,
+    val amountCents: Long,
+    val position: Int = 0,
+)
+
+/** A bill that comes every month with no receipt, like rent. On its day each month it adds a receipt of its own. */
+@Entity(tableName = "bills")
+data class Bill(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val amountCents: Long,
+    val categoryId: Long,
+    /** 1 to 31. In a month too short for it, the bill falls on the last day. */
+    val dayOfMonth: Int,
+    /** Nothing is added for a day before this. */
+    val startEpochDay: Long,
+    /** The day of the last receipt it added. */
+    val lastAddedEpochDay: Long? = null,
+    val business: Boolean = false,
+)
 
 @Entity(
     tableName = "items",

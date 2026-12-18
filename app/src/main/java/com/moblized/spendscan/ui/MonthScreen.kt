@@ -45,6 +45,7 @@ import com.moblized.spendscan.data.Comparison
 import com.moblized.spendscan.data.DayAmount
 import com.moblized.spendscan.data.Money
 import com.moblized.spendscan.data.MonthSummary
+import com.moblized.spendscan.data.Reminder
 import com.moblized.spendscan.ui.theme.LocalSlip
 import com.moblized.spendscan.ui.theme.Type
 import kotlin.math.abs
@@ -67,6 +68,12 @@ fun MonthScreen(
     modifier: Modifier = Modifier,
     onCalculator: () -> Unit = {},
     onSettings: () -> Unit = {},
+    /** Return and warranty dates coming up. Shown only on this month. */
+    comingUp: List<Reminder> = emptyList(),
+    onReminder: (Long) -> Unit = {},
+    /** What was marked business this year, or null when business expenses are switched off. */
+    businessYearCents: Long? = null,
+    onBusiness: () -> Unit = {},
 ) {
     val c = LocalSlip.current
     Column(modifier.fillMaxSize().statusBarsPadding()) {
@@ -104,7 +111,17 @@ fun MonthScreen(
             if (summary.receiptCount == 0) {
                 EmptySlip(summary, onScan, onAddByHand)
             } else {
-                MonthSlip(summary, onCategory, onStore, onDay, onAllReceipts)
+                MonthSlip(
+                    summary,
+                    onCategory,
+                    onStore,
+                    onDay,
+                    onAllReceipts,
+                    comingUp = if (summary.isCurrent) comingUp else emptyList(),
+                    onReminder = onReminder,
+                    businessYearCents = businessYearCents,
+                    onBusiness = onBusiness,
+                )
             }
         }
     }
@@ -139,6 +156,10 @@ private fun MonthSlip(
     onStore: (String) -> Unit,
     onDay: (Int) -> Unit,
     onAllReceipts: () -> Unit,
+    comingUp: List<Reminder> = emptyList(),
+    onReminder: (Long) -> Unit = {},
+    businessYearCents: Long? = null,
+    onBusiness: () -> Unit = {},
 ) {
     val c = LocalSlip.current
     Slip {
@@ -167,11 +188,32 @@ private fun MonthSlip(
             BudgetWords(s.totalCents, budget)
         }
 
+        if (comingUp.isNotEmpty()) {
+            SlipRule()
+            Text("Coming up", style = Type.small, color = c.inkFaded)
+            Spacer(Modifier.height(2.dp))
+            comingUp.take(4).forEach { r ->
+                LeaderRow(reminderLine(r), reminderWhen(r), Modifier.clickable { onReminder(r.receiptId) }.padding(vertical = 3.dp))
+            }
+        }
+
         SlipRule()
 
         s.categories.forEachIndexed { i, line ->
             if (i > 0) Spacer(Modifier.height(10.dp))
             CategoryRow(line, onClick = { onCategory(line.category.id) })
+        }
+
+        if (businessYearCents != null && (s.businessCents > 0 || businessYearCents > 0)) {
+            SlipRule()
+            Column(Modifier.fillMaxWidth().clickable(onClick = onBusiness).padding(vertical = 2.dp)) {
+                Text("Business", style = Type.small, color = c.inkFaded)
+                Text(
+                    businessLine(s.businessCents, businessYearCents, s.month.year, s.isCurrent || s.month.year == java.time.LocalDate.now().year),
+                    style = Type.body,
+                    color = c.ink,
+                )
+            }
         }
 
         SlipRule()

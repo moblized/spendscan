@@ -28,6 +28,8 @@ data class MonthSummary(
     val days: List<DayAmount>,
     val budgetCents: Long?,
     val isCurrent: Boolean,
+    /** What was marked as business this month. */
+    val businessCents: Long = 0,
 ) {
     val biggestDay: DayAmount? get() = days.filter { it.cents > 0 }.maxByOrNull { it.cents }
 
@@ -39,13 +41,23 @@ data class MonthSummary(
             categories: List<Category>,
             overallBudgetCents: Long?,
             today: LocalDate,
+            splits: List<ReceiptSplit> = emptyList(),
         ): MonthSummary {
             val isCurrent = YearMonth.from(today) == month
-            val byCategory = receipts.groupBy { it.categoryId }
+            // A split receipt counts toward each of its categories, by its part of the total.
+            val byReceipt = splits.groupBy { it.receiptId }
+            val spent = HashMap<Long, Long>()
+            val counted = HashMap<Long, Int>()
+            for (r in receipts) {
+                Splits.shares(r, byReceipt[r.id].orEmpty()).forEach { (cat, cents) ->
+                    spent[cat] = (spent[cat] ?: 0) + cents
+                    counted[cat] = (counted[cat] ?: 0) + 1
+                }
+            }
             val lines = categories.mapNotNull { c ->
-                val rs = byCategory[c.id].orEmpty()
-                if (rs.isEmpty() && c.budgetCents == null) null
-                else CategoryLine(c, rs.sumOf { it.totalCents }, rs.size)
+                val n = counted[c.id] ?: 0
+                if (n == 0 && c.budgetCents == null) null
+                else CategoryLine(c, spent[c.id] ?: 0, n)
             }.sortedWith(compareByDescending<CategoryLine> { it.spentCents }.thenBy { it.category.position })
 
             // Spelled differently on two receipts is still one store.
@@ -69,7 +81,8 @@ data class MonthSummary(
             val categoryBudgets = categories.mapNotNull { it.budgetCents }
             val budget = overallBudgetCents ?: categoryBudgets.takeIf { it.isNotEmpty() }?.sum()
 
-            return MonthSummary(month, total, receipts.size, comparison, lines, stores, days, budget, isCurrent)
+            val business = receipts.filter { it.business }.sumOf { it.totalCents }
+            return MonthSummary(month, total, receipts.size, comparison, lines, stores, days, budget, isCurrent, business)
         }
     }
 }
@@ -91,12 +104,15 @@ data class ReceiptFilter(
     val month: YearMonth? = null,
     val day: LocalDate? = null,
     val store: String? = null,
+    val business: Boolean = false,
 ) {
-    val isEmpty: Boolean get() = query.isBlank() && categoryId == null && month == null && day == null && store == null
+    val isEmpty: Boolean get() = query.isBlank() && categoryId == null && month == null && day == null && store == null && !business
 
-    fun matches(row: ReceiptRow, itemReceiptIds: Set<Long>): Boolean {
+    /** [otherCategories] has, for each split receipt, the categories it was split onto, so it shows under those too. */
+    fun matches(row: ReceiptRow, itemReceiptIds: Set<Long>, otherCategories: Map<Long, Set<Long>> = emptyMap()): Boolean {
         val r = row.receipt
-        if (categoryId != null && r.categoryId != categoryId) return false
+        if (categoryId != null && r.categoryId != categoryId && otherCategories[r.id]?.contains(categoryId) != true) return false
+        if (business && !r.business) return false
         if (month != null && YearMonth.from(r.date) != month) return false
         if (day != null && r.date != day) return false
         if (store != null && !r.store.trim().equals(store.trim(), ignoreCase = true)) return false

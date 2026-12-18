@@ -102,6 +102,32 @@ class Prefs(context: Context) {
         }
     }
 
+    // The extras, each on until switched off.
+    private val _extras = MutableStateFlow(
+        Extras(
+            business = p.getBoolean("extraBusiness", true),
+            bills = p.getBoolean("extraBills", true),
+            reminders = p.getBoolean("extraReminders", true),
+            splits = p.getBoolean("extraSplits", true),
+        ),
+    )
+    val extras: StateFlow<Extras> = _extras
+
+    fun setExtras(extras: Extras) {
+        _extras.value = extras
+        p.edit {
+            putBoolean("extraBusiness", extras.business)
+            putBoolean("extraBills", extras.bills)
+            putBoolean("extraReminders", extras.reminders)
+            putBoolean("extraSplits", extras.splits)
+        }
+    }
+
+    /** The reminders already sent, by [Reminders.key], so each goes once. */
+    fun wasReminded(key: String): Boolean = p.getBoolean("reminded-$key", false)
+
+    fun markReminded(key: String) = p.edit { putBoolean("reminded-$key", true) }
+
     fun setTheme(choice: ThemeChoice) {
         _theme.value = choice
         p.edit { putString("theme", choice.name) }

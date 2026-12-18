@@ -6,6 +6,7 @@ import com.moblized.spendscan.data.FuelUnits
 import com.moblized.spendscan.data.Money
 import com.moblized.spendscan.data.Receipt
 import com.moblized.spendscan.data.ReceiptItem
+import com.moblized.spendscan.data.ReceiptSplit
 
 /** Spreadsheet-ready copies of the receipts. */
 object Csv {
@@ -17,9 +18,14 @@ object Csv {
 
     private fun money(c: Long?) = c?.let { Money.plain(it) }.orEmpty()
 
-    fun receipts(receipts: List<Receipt>, categories: List<Category>): String {
+    /** "Home 12.00; Health 5.00": the parts of a receipt that went to other categories. */
+    private fun splitText(splits: List<ReceiptSplit>, names: Map<Long, String>) =
+        splits.joinToString("; ") { "${names[it.categoryId].orEmpty()} ${Money.plain(it.amountCents)}" }
+
+    fun receipts(receipts: List<Receipt>, categories: List<Category>, splits: List<ReceiptSplit> = emptyList()): String {
         val names = categories.associate { it.id to it.name }
-        val sb = StringBuilder("Date,Store,Category,Total,Subtotal,Tax,Tip,Discount,Paid with,Note\r\n")
+        val byReceipt = splits.groupBy { it.receiptId }
+        val sb = StringBuilder("Date,Store,Category,Total,Subtotal,Tax,Tip,Discount,Paid with,Note,Business,Split,Return by,Warranty until\r\n")
         for (r in receipts) {
             sb.append(
                 listOf(
@@ -33,6 +39,36 @@ object Csv {
                     money(r.discountCents),
                     cell(r.payment),
                     cell(r.note),
+                    if (r.business) "yes" else "",
+                    cell(splitText(byReceipt[r.id].orEmpty(), names)),
+                    r.returnBy?.toString().orEmpty(),
+                    r.warrantyUntil?.toString().orEmpty(),
+                ).joinToString(","),
+            ).append("\r\n")
+        }
+        return sb.toString()
+    }
+
+    /** Business expenses alone, for taxes, with the fuel details a mileage log needs. */
+    fun business(receipts: List<Receipt>, categories: List<Category>, fills: List<FillUpRow>): String {
+        val names = categories.associate { it.id to it.name }
+        val fillFor = fills.associateBy { it.fill.receiptId }
+        val sb = StringBuilder("Date,Store,Category,Total,Subtotal,Tax,Tip,Paid with,Note,Gallons,Odometer\r\n")
+        for (r in receipts.filter { it.business }.sortedWith(compareBy({ it.dateEpochDay }, { it.id }))) {
+            val fill = fillFor[r.id]?.fill
+            sb.append(
+                listOf(
+                    r.date.toString(),
+                    cell(r.store),
+                    cell(names[r.categoryId]),
+                    money(r.totalCents),
+                    money(r.subtotalCents),
+                    money(r.taxCents),
+                    money(r.tipCents),
+                    cell(r.payment),
+                    cell(r.note),
+                    fill?.gallonsMilli?.let(FuelUnits::plainMilli).orEmpty(),
+                    fill?.odometer?.toString().orEmpty(),
                 ).joinToString(","),
             ).append("\r\n")
         }

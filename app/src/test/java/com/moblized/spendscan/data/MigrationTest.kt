@@ -45,7 +45,7 @@ class MigrationTest {
         versionOneDatabase("upgrade.db")
         val db = Room.databaseBuilder(ApplicationProvider.getApplicationContext<Application>(), AppDatabase::class.java, "upgrade.db")
             .addCallback(AppDatabase.StartingCategories)
-            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4)
+            .addMigrations(AppDatabase.MIGRATION_1_2, AppDatabase.MIGRATION_2_3, AppDatabase.MIGRATION_3_4, AppDatabase.MIGRATION_4_5)
             .allowMainThreadQueries()
             .build()
         val dao = db.dao()
@@ -75,9 +75,27 @@ class MigrationTest {
         assertEquals(1, dao.uploadCounts().first().waiting)
         dao.putUpload(Upload(receiptId = 7, taskId = "t", documentId = 42))
         assertEquals(1, dao.uploadCounts().first().sent)
+        // Old receipts start as not business, with no dates, splits or bill, and all of those work.
+        val upgraded = dao.receiptNow(7)!!
+        assertEquals(false, upgraded.business)
+        assertEquals(null, upgraded.returnBy)
+        assertEquals(null, upgraded.billId)
+        dao.saveReceipt(
+            upgraded.copy(business = true, returnByEpochDay = 20_030),
+            dao.itemsNow(7),
+            splits = listOf(ReceiptSplit(receiptId = 0, categoryId = 2, amountCents = 200)),
+        )
+        assertEquals(true, dao.receiptNow(7)!!.business)
+        assertEquals(listOf(200L), dao.splitsNow(7).map { it.amountCents })
+        assertEquals(493L, dao.categorySpent(1, 19_990, 20_010))
+        assertEquals(200L, dao.categorySpent(2, 19_990, 20_010))
+        val billId = dao.insertBill(Bill(name = "Rent", amountCents = 120_000, categoryId = 3, dayOfMonth = 1, startEpochDay = 20_000))
+        assertEquals("Rent", dao.billNow(billId)?.name)
+
         dao.deleteReceipt(7)
         assertEquals(0, dao.fillUpsNow().size)
         assertEquals(null, dao.uploadNow(7))
+        assertEquals(0, dao.allSplitsNow().size)
         db.close()
     }
 }

@@ -21,6 +21,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import com.moblized.spendscan.remind.ReminderNotices
 import com.moblized.spendscan.ui.AppModel
 import com.moblized.spendscan.ui.AppRoot
 import java.io.File
@@ -91,6 +92,7 @@ class MainActivity : ComponentActivity() {
         when (intent?.action) {
             ACTION_SCAN -> startScan()
             Intent.ACTION_SEND -> sharedImage(intent)?.let { model.onPages(listOf(it)) }
+            ReminderNotices.ACTION_OPEN_RECEIPT -> intent.getLongExtra(ReminderNotices.EXTRA_RECEIPT_ID, 0).takeIf { it > 0 }?.let(model::openReceipt)
         }
     }
 

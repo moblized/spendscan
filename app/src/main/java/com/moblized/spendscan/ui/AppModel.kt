@@ -11,8 +11,11 @@ import com.moblized.spendscan.App
 import com.moblized.spendscan.calc.CalcKey
 import com.moblized.spendscan.calc.CalcState
 import com.moblized.spendscan.calc.Calculator
+import com.moblized.spendscan.data.Bill
+import com.moblized.spendscan.data.Bills
 import com.moblized.spendscan.data.Category
 import com.moblized.spendscan.data.Draft
+import com.moblized.spendscan.data.Extras
 import com.moblized.spendscan.data.FALLBACK_CATEGORY
 import com.moblized.spendscan.data.FillUp
 import com.moblized.spendscan.data.FuelCalendar
@@ -28,6 +31,10 @@ import com.moblized.spendscan.data.Receipt
 import com.moblized.spendscan.data.ReceiptFilter
 import com.moblized.spendscan.data.ReceiptItem
 import com.moblized.spendscan.data.ReceiptRow
+import com.moblized.spendscan.data.ReceiptSplit
+import com.moblized.spendscan.data.Reminder
+import com.moblized.spendscan.data.Reminders
+import com.moblized.spendscan.data.Splits
 import com.moblized.spendscan.data.RecentFuel
 import com.moblized.spendscan.data.days
 import com.moblized.spendscan.data.PaperlessRun
@@ -43,6 +50,8 @@ import com.moblized.spendscan.parse.Chains
 import com.moblized.spendscan.parse.PumpReader
 import com.moblized.spendscan.parse.ReceiptField
 import com.moblized.spendscan.parse.ReceiptParser
+import com.moblized.spendscan.remind.ReminderNotices
+import com.moblized.spendscan.remind.ReminderWork
 import com.moblized.spendscan.scan.PumpDigits
 import com.moblized.spendscan.scan.ReceiptOcr
 import com.moblized.spendscan.server.ModelKind
@@ -71,6 +80,8 @@ import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.LocalDate
@@ -92,6 +103,9 @@ sealed interface Route {
 
     /** Adding up the fuel on days you pick. */
     data object FuelDays : Route
+
+    /** Adding a repeating bill, or changing one when [id] is set. */
+    data class BillEditor(val id: Long?) : Route
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -144,6 +158,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     /** Called when the app comes back to the front, in case the day changed while it was away. */
     fun refreshToday() {
         currentDay.value = LocalDate.now()
+        addDueBills()
     }
 
     // Month
@@ -164,16 +179,27 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             dao.receiptsBetween(prevFrom, prevTo),
             categories,
             prefs.overallBudget,
-        ) { receipts, previous, cats, budget ->
-            MonthSummary.of(m, receipts, previous, cats, budget, LocalDate.now())
+            dao.splitsBetween(from, to),
+        ) { receipts, previous, cats, budget, splits ->
+            MonthSummary.of(m, receipts, previous, cats, budget, LocalDate.now(), splits)
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     /** This calendar month's spending per category, for the Budgets screen. It moves on when a new month starts. */
     val spentThisMonth: StateFlow<Map<Long, Long>> = currentDay.map { YearMonth.from(it) }.distinctUntilChanged().flatMapLatest { m ->
         val (from, to) = range(m)
-        dao.receiptsBetween(from, to).map { rs -> rs.groupBy { it.categoryId }.mapValues { (_, v) -> v.sumOf { it.totalCents } } }
+        combine(dao.receiptsBetween(from, to), dao.splitsBetween(from, to)) { rs, splits -> Splits.byCategory(rs, splits) }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+
+    /** What was marked as business in the year of the month being looked at. */
+    val businessThisYear: StateFlow<Long> = month.map { it.year }.distinctUntilChanged().flatMapLatest { year ->
+        dao.businessSpent(LocalDate.of(year, 1, 1).toEpochDay(), LocalDate.of(year, 12, 31).toEpochDay())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    /** Return and warranty dates coming up, for the Month page. */
+    val comingUp: StateFlow<List<Reminder>> = currentDay.flatMapLatest { today ->
+        dao.receiptsWithDatesAhead(today.toEpochDay()).map { Reminders.upcoming(it, today, Reminders.RETURN_SHOWN, Reminders.WARRANTY_SHOWN) }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     fun shiftMonth(by: Long) {
         val next = month.value.plusMonths(by)
@@ -190,9 +216,11 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     private val allRows: StateFlow<List<ReceiptRow>> = dao.receiptRows().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val receiptCount: StateFlow<Int> = allRows.map { it.size }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
-    val rows: StateFlow<List<ReceiptRow>> = combine(allRows, filter, itemHits) { all, f, hits ->
+    private val otherCategories: Flow<Map<Long, Set<Long>>> = dao.allSplits().map(Splits::otherCategories)
+
+    val rows: StateFlow<List<ReceiptRow>> = combine(allRows, filter, itemHits, otherCategories) { all, f, hits, others ->
         val ids = hits.map { it.receiptId }.toSet()
-        if (f.isEmpty) all else all.filter { f.matches(it, ids) }
+        if (f.isEmpty) all else all.filter { f.matches(it, ids, others) }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val itemStats: StateFlow<ItemStats?> = combine(filter, itemHits) { f, hits ->
@@ -205,6 +233,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun receipt(id: Long): Flow<Receipt?> = dao.receipt(id)
+    fun splits(id: Long): Flow<List<ReceiptSplit>> = dao.splits(id)
+
+    /** Opens a receipt from a notification, on top of whatever was showing. */
+    fun openReceipt(id: Long) {
+        if (stack.value.lastOrNull() != Route.Detail(id)) open(Route.Detail(id))
+    }
     fun items(id: Long): Flow<List<ReceiptItem>> = dao.items(id)
     fun photoFile(name: String): File = app.photos.file(name)
 
@@ -472,7 +506,7 @@ class AppModel(application: Application) : AndroidViewModel(application) {
     fun edit(id: Long) {
         viewModelScope.launch {
             val r = dao.receiptNow(id) ?: return@launch
-            startDraft(Draft.fromSaved(r, dao.itemsNow(id), dao.fillUpNow(id), dao.lastOdometer(), dao.lastFuelType()))
+            startDraft(Draft.fromSaved(r, dao.itemsNow(id), dao.fillUpNow(id), dao.lastOdometer(), dao.lastFuelType(), dao.splitsNow(id)))
         }
     }
 
@@ -606,8 +640,9 @@ class AppModel(application: Application) : AndroidViewModel(application) {
             val receiptMonth = YearMonth.from(receipt.date)
             val (from, to) = range(receiptMonth)
             val before = dao.categorySpent(receipt.categoryId, from, to)
-            dao.saveReceipt(receipt, d.toItems(), d.toFillUp())
+            dao.saveReceipt(receipt, d.toItems(), d.toFillUp(), d.toSplits())
             sendToPaperless()
+            if (receipt.returnBy != null || receipt.warrantyUntil != null) remindersChanged()
             val after = dao.categorySpent(receipt.categoryId, from, to)
             val category = dao.categoriesNow().firstOrNull { it.id == receipt.categoryId }
             val note = category?.let { budgetNote(it.name, it.budgetCents, before, after) }
@@ -668,24 +703,41 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 val cats = dao.categoriesNow()
                 val dir = File(app.cacheDir, "exports").apply { mkdirs() }
                 val stamp = LocalDate.now()
-                val a = File(dir, "spendscan-receipts-$stamp.csv").apply { writeText(Csv.receipts(receipts, cats)) }
+                val a = File(dir, "spendscan-receipts-$stamp.csv").apply { writeText(Csv.receipts(receipts, cats, dao.allSplitsNow())) }
                 val b = File(dir, "spendscan-items-$stamp.csv").apply { writeText(Csv.items(receipts, items, cats)) }
                 val c = File(dir, "spendscan-fuel-$stamp.csv").apply { writeText(Csv.fuel(dao.fillUpsNow())) }
                 listOf(a, b, c).map { FileProvider.getUriForFile(app, "${app.packageName}.files", it) }
             }
-            val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                type = "text/csv"
-                putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
-                clipData = ClipData.newRawUri("SpendScan export", uris[0]).apply {
-                    uris.drop(1).forEach { addItem(ClipData.Item(it)) }
-                }
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            app.startActivity(
-                Intent.createChooser(send, "Export receipts")
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION),
-            )
+            share(uris, "Export receipts")
         }
+    }
+
+    /** Business expenses alone, for taxes. */
+    fun exportBusiness() {
+        viewModelScope.launch {
+            val uri = withContext(Dispatchers.IO) {
+                val dir = File(app.cacheDir, "exports").apply { mkdirs() }
+                val file = File(dir, "spendscan-business-${LocalDate.now()}.csv")
+                file.writeText(Csv.business(dao.businessReceiptsNow(), dao.categoriesNow(), dao.fillUpsNow()))
+                FileProvider.getUriForFile(app, "${app.packageName}.files", file)
+            }
+            share(listOf(uri), "Export business expenses")
+        }
+    }
+
+    private fun share(uris: List<Uri>, title: String) {
+        val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "text/csv"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+            clipData = ClipData.newRawUri("SpendScan export", uris[0]).apply {
+                uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+            }
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        app.startActivity(
+            Intent.createChooser(send, title)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION),
+        )
     }
 
     // Updates
@@ -759,5 +811,81 @@ class AppModel(application: Application) : AndroidViewModel(application) {
                 message.value = "The download didn't finish. Check your connection and try again."
             }
         }
+    }
+
+    // Extras: business expenses, repeating bills, return and warranty reminders, and split receipts.
+    val extras: StateFlow<Extras> = prefs.extras
+
+    /** Set when Android should be asked whether this app may send notifications. */
+    val askNotifications = MutableStateFlow(false)
+
+    fun setExtras(e: Extras) {
+        val was = prefs.extras.value
+        prefs.setExtras(e)
+        if (e.reminders && !was.reminders) remindersChanged()
+        if (!e.reminders) ReminderWork.cancel(app)
+        if (e.bills && !was.bills) addDueBills()
+    }
+
+    /** A return or warranty date was set, or reminders were turned on. */
+    private fun remindersChanged() {
+        if (!prefs.extras.value.reminders) return
+        ReminderWork.schedule(app)
+        ReminderWork.runNow(app)
+        if (!ReminderNotices.allowed(app)) askNotifications.value = true
+    }
+
+    val bills: StateFlow<List<Bill>> = dao.bills().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    private val billLock = Mutex()
+
+    /** Adds the receipts any bills have due, catching up on months the app wasn't opened. */
+    fun addDueBills() {
+        if (!prefs.extras.value.bills) return
+        viewModelScope.launch {
+            billLock.withLock {
+                val today = LocalDate.now()
+                val now = System.currentTimeMillis()
+                for (bill in dao.billsNow()) {
+                    val days = Bills.due(bill, today)
+                    if (days.isNotEmpty()) dao.addBillReceipts(bill, days.map { Bills.receipt(bill, it, now) })
+                }
+            }
+        }
+    }
+
+    suspend fun billNow(id: Long): Bill? = dao.billNow(id)
+
+    /**
+     * Saves a bill. A new one starts from today, or from the start of this month with [thisMonthToo]. Changing one
+     * leaves the receipts it already added as they were.
+     */
+    fun saveBill(bill: Bill, thisMonthToo: Boolean) {
+        viewModelScope.launch {
+            billLock.withLock {
+                if (bill.id == 0L) {
+                    dao.insertBill(bill.copy(startEpochDay = Bills.start(LocalDate.now(), thisMonthToo).toEpochDay()))
+                } else {
+                    val old = dao.billNow(bill.id) ?: return@withLock
+                    dao.updateBill(bill.copy(startEpochDay = old.startEpochDay, lastAddedEpochDay = old.lastAddedEpochDay))
+                }
+            }
+            if (stack.value.last() is Route.BillEditor) pop()
+            addDueBills()
+            message.value = "Saved your ${bill.name} bill."
+        }
+    }
+
+    fun deleteBill(id: Long) {
+        viewModelScope.launch {
+            val bill = dao.billNow(id)
+            billLock.withLock { dao.deleteBill(id) }
+            if (stack.value.last() is Route.BillEditor) pop()
+            if (bill != null) message.value = "Deleted your ${bill.name} bill. The receipts it added stay."
+        }
+    }
+
+    init {
+        addDueBills()
+        if (prefs.extras.value.reminders) ReminderWork.schedule(app)
     }
 }

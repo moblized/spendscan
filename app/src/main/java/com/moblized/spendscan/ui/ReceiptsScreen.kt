@@ -57,6 +57,7 @@ fun ReceiptsScreen(
     onAddByHand: () -> Unit,
     onScan: () -> Unit,
     modifier: Modifier = Modifier,
+    showBusiness: Boolean = false,
 ) {
     val c = LocalSlip.current
     val names = remember(categories) { categories.associate { it.id to it.name } }
@@ -87,6 +88,9 @@ fun ReceiptsScreen(
             filter.month?.let { m -> item { Chip("${m.withYear()}  x", true, { onFilter(filter.copy(month = null)) }) } }
             filter.day?.let { d -> item { Chip("${d.short()}  x", true, { onFilter(filter.copy(day = null)) }) } }
             filter.store?.let { s -> item { Chip("$s  x", true, { onFilter(filter.copy(store = null)) }) } }
+            if (showBusiness || filter.business) {
+                item { Chip("Business", filter.business, { onFilter(filter.copy(business = !filter.business)) }) }
+            }
             item { Chip("All", filter.categoryId == null, { onFilter(filter.copy(categoryId = null)) }) }
             items(categories, key = { it.id }) { cat ->
                 Chip(cat.name, filter.categoryId == cat.id, {
@@ -191,7 +195,11 @@ private fun ReceiptEntry(row: ReceiptRow, categoryName: String, onClick: () -> U
             .padding(horizontal = 20.dp, vertical = 6.dp),
     ) {
         LeaderRow(row.receipt.store, Money.format(row.receipt.totalCents), style = Type.strong, amountStyle = Type.strong)
-        val detail = if (row.itemCount > 0) "$categoryName, ${count(row.itemCount, "item")}" else categoryName
+        val detail = listOfNotNull(
+            categoryName,
+            count(row.itemCount, "item").takeIf { row.itemCount > 0 },
+            "business".takeIf { row.receipt.business },
+        ).joinToString(", ")
         Text(detail, style = Type.small, color = c.inkFaded, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

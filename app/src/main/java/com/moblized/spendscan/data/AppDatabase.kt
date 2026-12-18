@@ -36,6 +36,12 @@ interface SpendDao {
     @Query("UPDATE receipts SET categoryId = :to WHERE categoryId = :from")
     suspend fun moveReceipts(from: Long, to: Long)
 
+    @Query("UPDATE splits SET categoryId = :to WHERE categoryId = :from")
+    suspend fun moveSplits(from: Long, to: Long)
+
+    @Query("UPDATE bills SET categoryId = :to WHERE categoryId = :from")
+    suspend fun moveBills(from: Long, to: Long)
+
     // Receipts
     @Query(
         "SELECT r.*, (SELECT COUNT(*) FROM items i WHERE i.receiptId = r.id) AS itemCount " +
@@ -120,8 +126,83 @@ interface SpendDao {
     )
     suspend fun sameReceiptCount(store: String, day: Long, total: Long, exceptId: Long): Int
 
-    @Query("SELECT COALESCE(SUM(totalCents), 0) FROM receipts WHERE categoryId = :categoryId AND dateEpochDay BETWEEN :from AND :to")
+    /** What went to a category in a stretch: its receipts less what was split off them, plus what was split onto it. */
+    @Query(
+        "SELECT COALESCE((SELECT SUM(r.totalCents - COALESCE((SELECT SUM(s.amountCents) FROM splits s WHERE s.receiptId = r.id), 0)) " +
+            "FROM receipts r WHERE r.categoryId = :categoryId AND r.dateEpochDay BETWEEN :from AND :to), 0) + " +
+            "COALESCE((SELECT SUM(s.amountCents) FROM splits s JOIN receipts r ON r.id = s.receiptId " +
+            "WHERE s.categoryId = :categoryId AND r.dateEpochDay BETWEEN :from AND :to), 0)",
+    )
     suspend fun categorySpent(categoryId: Long, from: Long, to: Long): Long
+
+    // Splits
+    @Query("SELECT * FROM splits WHERE receiptId = :receiptId ORDER BY position ASC, id ASC")
+    fun splits(receiptId: Long): Flow<List<ReceiptSplit>>
+
+    @Query("SELECT * FROM splits WHERE receiptId = :receiptId ORDER BY position ASC, id ASC")
+    suspend fun splitsNow(receiptId: Long): List<ReceiptSplit>
+
+    @Query("SELECT s.* FROM splits s JOIN receipts r ON r.id = s.receiptId WHERE r.dateEpochDay BETWEEN :from AND :to")
+    fun splitsBetween(from: Long, to: Long): Flow<List<ReceiptSplit>>
+
+    @Query("SELECT * FROM splits ORDER BY receiptId ASC, position ASC")
+    fun allSplits(): Flow<List<ReceiptSplit>>
+
+    @Query("SELECT * FROM splits ORDER BY receiptId ASC, position ASC")
+    suspend fun allSplitsNow(): List<ReceiptSplit>
+
+    @Insert
+    suspend fun insertSplits(splits: List<ReceiptSplit>)
+
+    @Query("DELETE FROM splits WHERE receiptId = :receiptId")
+    suspend fun deleteSplits(receiptId: Long)
+
+    // Business
+    @Query("SELECT COALESCE(SUM(totalCents), 0) FROM receipts WHERE business = 1 AND dateEpochDay BETWEEN :from AND :to")
+    fun businessSpent(from: Long, to: Long): Flow<Long>
+
+    @Query("SELECT * FROM receipts WHERE business = 1 ORDER BY dateEpochDay ASC, id ASC")
+    suspend fun businessReceiptsNow(): List<Receipt>
+
+    // Return and warranty dates
+    @Query(
+        "SELECT * FROM receipts WHERE returnByEpochDay >= :today OR warrantyUntilEpochDay >= :today " +
+            "ORDER BY id ASC",
+    )
+    fun receiptsWithDatesAhead(today: Long): Flow<List<Receipt>>
+
+    @Query(
+        "SELECT * FROM receipts WHERE returnByEpochDay >= :today OR warrantyUntilEpochDay >= :today " +
+            "ORDER BY id ASC",
+    )
+    suspend fun receiptsWithDatesAheadNow(today: Long): List<Receipt>
+
+    // Bills
+    @Query("SELECT * FROM bills ORDER BY dayOfMonth ASC, name ASC")
+    fun bills(): Flow<List<Bill>>
+
+    @Query("SELECT * FROM bills ORDER BY dayOfMonth ASC, name ASC")
+    suspend fun billsNow(): List<Bill>
+
+    @Query("SELECT * FROM bills WHERE id = :id")
+    suspend fun billNow(id: Long): Bill?
+
+    @Insert
+    suspend fun insertBill(bill: Bill): Long
+
+    @Update
+    suspend fun updateBill(bill: Bill)
+
+    @Query("DELETE FROM bills WHERE id = :id")
+    suspend fun deleteBill(id: Long)
+
+    /** Adds a bill's receipts and notes the last of them as one change, so none can be added twice. */
+    @Transaction
+    suspend fun addBillReceipts(bill: Bill, receipts: List<Receipt>) {
+        if (receipts.isEmpty()) return
+        receipts.forEach { insertReceipt(it) }
+        updateBill(bill.copy(lastAddedEpochDay = receipts.maxOf { it.dateEpochDay }))
+    }
 
     @Insert
     suspend fun insertReceipt(receipt: Receipt): Long
@@ -140,7 +221,7 @@ interface SpendDao {
 
     /** Saves a new or edited receipt with its items as one change. */
     @Transaction
-    suspend fun saveReceipt(receipt: Receipt, items: List<ReceiptItem>, fillUp: FillUp? = null): Long {
+    suspend fun saveReceipt(receipt: Receipt, items: List<ReceiptItem>, fillUp: FillUp? = null, splits: List<ReceiptSplit> = emptyList()): Long {
         val id = if (receipt.id == 0L) {
             insertReceipt(receipt)
         } else {
@@ -152,6 +233,8 @@ interface SpendDao {
         insertItems(items.mapIndexed { i, item -> item.copy(id = 0, receiptId = id, position = i) })
         deleteFillUp(id)
         if (fillUp != null) insertFillUp(fillUp.copy(id = 0, receiptId = id))
+        deleteSplits(id)
+        if (splits.isNotEmpty()) insertSplits(splits.mapIndexed { i, s -> s.copy(id = 0, receiptId = id, position = i) })
         return id
     }
 
@@ -202,11 +285,17 @@ interface SpendDao {
     @Transaction
     suspend fun removeCategory(category: Category, fallbackId: Long) {
         moveReceipts(category.id, fallbackId)
+        moveSplits(category.id, fallbackId)
+        moveBills(category.id, fallbackId)
         deleteCategory(category)
     }
 }
 
-@Database(entities = [Category::class, Receipt::class, ReceiptItem::class, FillUp::class, Upload::class], version = 4, exportSchema = false)
+@Database(
+    entities = [Category::class, Receipt::class, ReceiptItem::class, FillUp::class, Upload::class, ReceiptSplit::class, Bill::class],
+    version = 5,
+    exportSchema = false,
+)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): SpendDao
 
@@ -242,6 +331,27 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** Version 5 adds business expenses, return and warranty dates, split receipts and repeating bills. */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `receipts` ADD COLUMN `business` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `receipts` ADD COLUMN `returnByEpochDay` INTEGER")
+                db.execSQL("ALTER TABLE `receipts` ADD COLUMN `warrantyUntilEpochDay` INTEGER")
+                db.execSQL("ALTER TABLE `receipts` ADD COLUMN `billId` INTEGER")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `splits` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `receiptId` INTEGER NOT NULL, " +
+                        "`categoryId` INTEGER NOT NULL, `amountCents` INTEGER NOT NULL, `position` INTEGER NOT NULL, " +
+                        "FOREIGN KEY(`receiptId`) REFERENCES `receipts`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_splits_receiptId` ON `splits` (`receiptId`)")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `bills` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, " +
+                        "`amountCents` INTEGER NOT NULL, `categoryId` INTEGER NOT NULL, `dayOfMonth` INTEGER NOT NULL, " +
+                        "`startEpochDay` INTEGER NOT NULL, `lastAddedEpochDay` INTEGER, `business` INTEGER NOT NULL)",
+                )
+            }
+        }
+
         /** Fills in the starting categories as part of creating the database, so nothing can read it half set up. */
         val StartingCategories = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
@@ -258,7 +368,7 @@ abstract class AppDatabase : RoomDatabase() {
         fun open(context: Context): AppDatabase =
             Room.databaseBuilder(context.applicationContext, AppDatabase::class.java, "spendscan.db")
                 .addCallback(StartingCategories)
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build()
     }
 }

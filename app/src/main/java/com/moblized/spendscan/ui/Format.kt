@@ -48,3 +48,14 @@ fun FuelReset.noun(): String = when (this) {
 }
 
 fun count(n: Int, one: String, many: String = one + "s") = "$n ${if (n == 1) one else many}"
+
+/** "1st", "2nd", "3rd", "11th", "22nd". */
+fun ordinal(n: Int): String {
+    val suffix = if (n % 100 in 11..13) "th" else when (n % 10) {
+        1 -> "st"
+        2 -> "nd"
+        3 -> "rd"
+        else -> "th"
+    }
+    return "$n$suffix"
+}
