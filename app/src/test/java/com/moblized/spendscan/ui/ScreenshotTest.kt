@@ -552,7 +552,7 @@ class ScreenshotTest {
         categoryId = 1,
         business = true,
         splits = listOf(DraftSplit(0, 4, "12.99"), DraftSplit(1, 5, "4.99")),
-        returnBy = today.plusDays(30),
+        returnBy = parsedDraft.date.plusDays(30),
     )
 
     @Test

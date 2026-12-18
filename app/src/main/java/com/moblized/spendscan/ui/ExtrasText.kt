@@ -7,6 +7,7 @@ import com.moblized.spendscan.data.Reminder
 import com.moblized.spendscan.data.ReminderKind
 import com.moblized.spendscan.data.Reminders
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 
 // Wording for business expenses, bills, return and warranty dates, and splits.
@@ -31,11 +32,20 @@ fun reminderLine(r: Reminder): String = when (r.kind) {
 
 fun reminderWhen(r: Reminder): String = if (r.daysLeft <= 1) Reminders.whenText(r.daysLeft).replaceFirstChar { it.uppercase() } else r.day.short()
 
-/** On a receipt: "Return by Fri, Dec 20, in 3 days" or "Return by Fri, Nov 20, passed". */
+private val WEEKDAY_DATE_YEAR = DateTimeFormatter.ofPattern("EEE, MMM d, yyyy")
+
+/**
+ * On a receipt: "Return by Fri, Dec 20, in 3 days", "Return by Fri, Nov 20, passed", or for a date far off, like most
+ * warranties, just "Warranty until Sat, Dec 18, 2027".
+ */
 fun dateLine(label: String, day: LocalDate, today: LocalDate): String {
     val left = ChronoUnit.DAYS.between(today, day).toInt()
-    val tail = if (left < 0) "passed" else Reminders.whenText(left)
-    return "$label ${day.withWeekday()}, $tail"
+    val date = if (day.year == today.year) day.withWeekday() else day.format(WEEKDAY_DATE_YEAR)
+    return when {
+        left < 0 -> "$label $date, passed"
+        left <= 60 -> "$label $date, ${Reminders.whenText(left)}"
+        else -> "$label $date"
+    }
 }
 
 /** "On the 1st of each month", allowing for months too short for the 31st. */

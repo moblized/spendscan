@@ -262,6 +262,8 @@ class ExtrasTest {
         assertEquals("Return by Mon, Dec 21, in 3 days", dateLine("Return by", LocalDate.of(2026, 12, 21), today))
         assertEquals("Return by Fri, Dec 18, today", dateLine("Return by", today, today))
         assertEquals("Return by Thu, Dec 17, passed", dateLine("Return by", today.minusDays(1), today))
+        assertEquals("Return by Sun, Jan 17, 2027, in 30 days", dateLine("Return by", today.plusDays(30), today))
+        assertEquals("Warranty until Sat, Dec 18, 2027", dateLine("Warranty until", today.plusYears(1), today))
         assertEquals("Groceries gets the rest: ${m(6_220)}", splitRestText("Groceries", 6_220))
         assertEquals("The parts come to ${m(580)} more than the total.", splitRestText("Groceries", -580))
     }
