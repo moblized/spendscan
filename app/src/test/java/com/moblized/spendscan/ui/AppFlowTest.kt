@@ -9,6 +9,7 @@ import android.provider.MediaStore
 import androidx.compose.ui.test.ComposeTimeoutException
 import com.moblized.spendscan.data.Extras
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.isPopup
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.SemanticsMatcher

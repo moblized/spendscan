@@ -835,6 +835,12 @@ class AppModel(application: Application) : AndroidViewModel(application) {
         if (!ReminderNotices.allowed(app)) askNotifications.value = true
     }
 
+    /** Once notifications are allowed, any reminder that was held back goes now rather than tomorrow morning. */
+    fun notificationsAnswered(granted: Boolean) {
+        askNotifications.value = false
+        if (granted && prefs.extras.value.reminders) ReminderWork.runNow(app)
+    }
+
     val bills: StateFlow<List<Bill>> = dao.bills().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     private val billLock = Mutex()
 

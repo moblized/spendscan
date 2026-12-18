@@ -74,8 +74,8 @@ fun AppRoot(
 
         // Return reminders need permission to send notifications, asked for when the first date is set.
         val askNotifications by model.askNotifications.collectAsStateWithLifecycle()
-        val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-            model.askNotifications.value = false
+        val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            model.notificationsAnswered(granted)
         }
         LaunchedEffect(askNotifications) {
             if (askNotifications) {
