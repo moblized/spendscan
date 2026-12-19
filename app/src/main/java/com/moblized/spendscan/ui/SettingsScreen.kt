@@ -1,6 +1,7 @@
 package com.moblized.spendscan.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -14,9 +15,13 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,11 +30,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.moblized.spendscan.R
+import com.moblized.spendscan.data.Bill
+import com.moblized.spendscan.data.Extras
 import com.moblized.spendscan.data.FuelCycle
+import com.moblized.spendscan.data.Money
 import com.moblized.spendscan.data.FuelReset
 import com.moblized.spendscan.data.PaperlessRun
 import com.moblized.spendscan.data.ThemeChoice
@@ -82,6 +91,12 @@ fun SettingsScreen(
     fuelCycle: FuelCycle = FuelCycle(),
     onFuelCycle: (FuelCycle) -> Unit = {},
     today: LocalDate = LocalDate.now(),
+    extras: Extras = Extras(),
+    onExtras: (Extras) -> Unit = {},
+    bills: List<Bill> = emptyList(),
+    /** Opens a bill to change, or a new one with null. */
+    onBill: (Long?) -> Unit = {},
+    onExportBusiness: () -> Unit = {},
 ) {
     val c = LocalSlip.current
     Column(modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
@@ -102,6 +117,10 @@ fun SettingsScreen(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text("Phone follows your phone's dark mode setting. The app icon changes to match.", style = Type.small, color = c.inkFaded)
+
+                SlipRule()
+
+                ExtrasSection(extras, onExtras, bills, onBill, today)
 
                 SlipRule()
 
@@ -147,6 +166,12 @@ fun SettingsScreen(
                 )
                 Spacer(Modifier.height(4.dp))
                 Text("Makes files of your receipts, items and fill-ups, for a spreadsheet.", style = Type.small, color = c.inkFaded)
+                if (extras.business) {
+                    Spacer(Modifier.height(10.dp))
+                    PaperButton("Export business expenses", onExportBusiness, Modifier.fillMaxWidth(), enabled = receiptCount > 0)
+                    Spacer(Modifier.height(4.dp))
+                    Text("Just the receipts and fill-ups marked business, with gallons and odometer, for taxes.", style = Type.small, color = c.inkFaded)
+                }
 
                 SlipRule()
 
@@ -249,6 +274,75 @@ private fun ServerSection(
             style = Type.small,
             color = c.onHighlighter,
             modifier = Modifier.background(c.highlighter, RoundedCornerShape(3.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    }
+}
+
+/** The extras, each with a switch. Turning one off hides it; nothing saved with it is lost. */
+@Composable
+private fun ExtrasSection(extras: Extras, onExtras: (Extras) -> Unit, bills: List<Bill>, onBill: (Long?) -> Unit, today: LocalDate) {
+    val c = LocalSlip.current
+    Text("Extras", style = Type.strong, color = c.ink)
+    Spacer(Modifier.height(2.dp))
+    Text("Turn on the ones you want. Turning one off just hides it; nothing you saved with it is lost.", style = Type.small, color = c.inkFaded)
+    Spacer(Modifier.height(6.dp))
+    ExtraSwitch(
+        "Business expenses",
+        "Mark receipts and fill-ups as business, see the totals, and export them for taxes.",
+        extras.business,
+    ) { onExtras(extras.copy(business = it)) }
+    ExtraSwitch(
+        "Bills with no receipt",
+        "Rent, phone or streaming bills that repeat are added on their day each month.",
+        extras.bills,
+    ) { onExtras(extras.copy(bills = it)) }
+    if (extras.bills) {
+        Column(Modifier.padding(start = 12.dp, bottom = 6.dp)) {
+            bills.forEach { bill ->
+                Column(Modifier.fillMaxWidth().clickable(role = Role.Button) { onBill(bill.id) }.padding(vertical = 5.dp)) {
+                    LeaderRow(billLabel(bill), Money.format(bill.amountCents))
+                    Text(billNext(bill, today), style = Type.small, color = c.inkFaded)
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+            PaperButton("Add a bill", { onBill(null) }, Modifier.fillMaxWidth())
+        }
+    }
+    ExtraSwitch(
+        "Return reminders",
+        "Set a return-by or warranty date on a receipt, and get a notification before it runs out.",
+        extras.reminders,
+    ) { onExtras(extras.copy(reminders = it)) }
+    ExtraSwitch(
+        "Split receipts",
+        "Split one receipt, like a Walmart run, across categories, so budgets count each part.",
+        extras.splits,
+    ) { onExtras(extras.copy(splits = it)) }
+}
+
+@Composable
+private fun ExtraSwitch(title: String, description: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    val c = LocalSlip.current
+    Row(
+        Modifier.fillMaxWidth().toggleable(value = on, role = Role.Switch, onValueChange = onChange).padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = Type.body, color = c.ink)
+            Text(description, style = Type.small, color = c.inkFaded)
+        }
+        Spacer(Modifier.width(10.dp))
+        Switch(
+            checked = on,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = c.ink,
+                checkedTrackColor = c.highlighter,
+                checkedBorderColor = c.ink,
+                uncheckedThumbColor = c.inkFaded,
+                uncheckedTrackColor = c.paperShade,
+                uncheckedBorderColor = c.inkFaded,
+            ),
         )
     }
 }

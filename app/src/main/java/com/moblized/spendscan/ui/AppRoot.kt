@@ -1,6 +1,10 @@
 package com.moblized.spendscan.ui
 
+import android.Manifest
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -25,14 +29,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.moblized.spendscan.data.Bill
 import com.moblized.spendscan.data.Money
 import com.moblized.spendscan.data.ReceiptFilter
+import com.moblized.spendscan.data.Splits
 import com.moblized.spendscan.data.ThemeChoice
 import com.moblized.spendscan.ui.theme.LocalSlip
 import com.moblized.spendscan.ui.theme.SpendTheme
@@ -65,6 +72,18 @@ fun AppRoot(
 
         BackHandler(enabled = stack.size > 1 || tab != Tab.MONTH) { if (!model.back()) onExit() }
 
+        // Return reminders need permission to send notifications, asked for when the first date is set.
+        val askNotifications by model.askNotifications.collectAsStateWithLifecycle()
+        val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            model.notificationsAnswered(granted)
+        }
+        LaunchedEffect(askNotifications) {
+            if (askNotifications) {
+                if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                else model.askNotifications.value = false
+            }
+        }
+
         LaunchedEffect(message) {
             message?.let {
                 snackbar.showSnackbar(it)
@@ -80,6 +99,7 @@ fun AppRoot(
                 Route.Settings -> SettingsRoute(model)
                 is Route.Calculator -> CalculatorRoute(model, route.forTotal)
                 Route.FuelDays -> FuelDaysRoute(model)
+                is Route.BillEditor -> BillRoute(model, route.id)
             }
 
             SnackbarHost(
@@ -119,6 +139,9 @@ private fun Tabs(model: AppModel, tab: Tab, onScan: () -> Unit, onPumpPhoto: () 
 private fun MonthRoute(model: AppModel, onScan: () -> Unit) {
     val summary by model.summary.collectAsStateWithLifecycle()
     val print by model.printSlip.collectAsStateWithLifecycle()
+    val extras by model.extras.collectAsStateWithLifecycle()
+    val comingUp by model.comingUp.collectAsStateWithLifecycle()
+    val businessYear by model.businessThisYear.collectAsStateWithLifecycle()
     val s = summary ?: return
     MonthScreen(
         summary = s,
@@ -134,6 +157,10 @@ private fun MonthRoute(model: AppModel, onScan: () -> Unit) {
         onAddByHand = model::addByHand,
         onCalculator = { model.open(Route.Calculator(forTotal = false)) },
         onSettings = { model.open(Route.Settings) },
+        comingUp = if (extras.reminders) comingUp else emptyList(),
+        onReminder = { model.open(Route.Detail(it)) },
+        businessYearCents = if (extras.business) businessYear else null,
+        onBusiness = { model.showReceipts(ReceiptFilter(business = true, month = s.month)) },
     )
 }
 
@@ -192,6 +219,7 @@ private fun ReceiptsRoute(model: AppModel, onScan: () -> Unit) {
     val filter by model.filter.collectAsStateWithLifecycle()
     val categories by model.categories.collectAsStateWithLifecycle()
     val total by model.receiptCount.collectAsStateWithLifecycle()
+    val extras by model.extras.collectAsStateWithLifecycle()
     ReceiptsScreen(
         rows = rows,
         itemStats = stats,
@@ -202,6 +230,7 @@ private fun ReceiptsRoute(model: AppModel, onScan: () -> Unit) {
         onOpen = { model.open(Route.Detail(it)) },
         onAddByHand = model::addByHand,
         onScan = onScan,
+        showBusiness = extras.business,
     )
 }
 
@@ -237,6 +266,8 @@ private fun SettingsRoute(model: AppModel) {
     val paperlessCounts by model.paperlessCounts.collectAsStateWithLifecycle()
     val paperlessRun by model.paperlessRun.collectAsStateWithLifecycle()
     val paperlessStatus by model.paperlessStatus.collectAsStateWithLifecycle()
+    val extras by model.extras.collectAsStateWithLifecycle()
+    val bills by model.bills.collectAsStateWithLifecycle()
     val paperlessActions = remember(model) {
         PaperlessActions(
             change = model::setPaperless,
@@ -265,6 +296,31 @@ private fun SettingsRoute(model: AppModel) {
         paperlessActions = paperlessActions,
         fuelCycle = fuelCycle,
         onFuelCycle = model::setFuelCycle,
+        extras = extras,
+        onExtras = model::setExtras,
+        bills = bills,
+        onBill = { model.open(Route.BillEditor(it)) },
+        onExportBusiness = model::exportBusiness,
+    )
+}
+
+@Composable
+private fun BillRoute(model: AppModel, id: Long?) {
+    val categories by model.categories.collectAsStateWithLifecycle()
+    val extras by model.extras.collectAsStateWithLifecycle()
+    // A bill being changed loads first, so the form starts with what it says.
+    val loaded by produceState<Pair<Boolean, Bill?>>(initialValue = (id == null) to null, id) {
+        if (id != null) value = true to model.billNow(id)
+    }
+    if (!loaded.first || categories.isEmpty()) return
+    BillScreen(
+        bill = loaded.second,
+        categories = categories,
+        showBusiness = extras.business,
+        today = java.time.LocalDate.now(),
+        onSave = model::saveBill,
+        onDelete = model::deleteBill,
+        onBack = { model.back() },
     )
 }
 
@@ -280,7 +336,11 @@ private fun DetailRoute(model: AppModel, id: Long) {
     val uploadFlow = remember(id) { model.upload(id) }
     val upload by uploadFlow.collectAsState(initial = null)
     val paperless by model.paperless.collectAsStateWithLifecycle()
+    val splitsFlow = remember(id) { model.splits(id) }
+    val splits by splitsFlow.collectAsState(initial = emptyList())
+    val bills by model.bills.collectAsStateWithLifecycle()
     val r = receipt ?: return
+    val names = categories.associate { it.id to it.name }
     ReceiptDetailScreen(
         receipt = r,
         items = items,
@@ -291,6 +351,8 @@ private fun DetailRoute(model: AppModel, id: Long) {
         onDelete = { model.deleteReceipt(id) },
         fillUp = fill,
         paperless = paperlessNote(paperless.isOn, r.photoList.isNotEmpty(), upload),
+        shares = if (splits.isEmpty()) emptyList() else Splits.shares(r, splits).map { (cat, cents) -> names[cat].orEmpty() to cents },
+        billName = r.billId?.let { billId -> bills.firstOrNull { it.id == billId }?.name.orEmpty() },
     )
 }
 
@@ -298,6 +360,7 @@ private fun DetailRoute(model: AppModel, id: Long) {
 private fun ReviewRoute(model: AppModel) {
     val draft by model.draft.collectAsStateWithLifecycle()
     val categories by model.categories.collectAsStateWithLifecycle()
+    val extras by model.extras.collectAsStateWithLifecycle()
     val d = draft ?: return
     ReviewScreen(
         draft = d,
@@ -307,6 +370,7 @@ private fun ReviewRoute(model: AppModel) {
         onSave = { model.saveDraft() },
         onBack = { model.back() },
         onCalculator = { model.open(Route.Calculator(forTotal = true)) },
+        extras = extras,
     )
 }
 

@@ -7,6 +7,9 @@ import kotlin.math.abs
 
 data class DraftItem(val key: Long, val name: String, val quantity: Double = 1.0, val amountText: String = "")
 
+/** Part of the total going to another category. */
+data class DraftSplit(val key: Long, val categoryId: Long, val amountText: String = "")
+
 /** A receipt being reviewed or edited. Amounts stay as typed text until saved. */
 data class Draft(
     val receiptId: Long? = null,
@@ -40,6 +43,12 @@ data class Draft(
     val lastOdometer: Int? = null,
     /** What went in the tank last time, for a fill-up that doesn't say. */
     val lastFuelType: FuelType? = null,
+    val business: Boolean = false,
+    val returnBy: LocalDate? = null,
+    val warrantyUntil: LocalDate? = null,
+    val splits: List<DraftSplit> = emptyList(),
+    /** The repeating bill that added it, kept through an edit. */
+    val billId: Long? = null,
 ) {
     /** Marks it as a fill-up, with last time's fuel unless it already has one. */
     fun asFillUp(): Draft = copy(isFillUp = true, fuelType = fuelType ?: lastFuelType)
@@ -56,7 +65,17 @@ data class Draft(
         }
 
     val totalCents: Long? get() = Money.parse(totalText) ?: fuelCostCents
-    val canSave: Boolean get() = store.isNotBlank() && totalCents != null && categoryId != null
+
+    /** What the split parts come to. Parts with no amount yet count as nothing. */
+    val splitCents: Long get() = splits.sumOf { cents(it.amountText)?.takeIf { c -> c > 0 } ?: 0 }
+
+    /** What's left for the receipt's own category once the parts are taken off. */
+    val restCents: Long? get() = totalCents?.minus(splitCents)
+
+    /** The parts come to more than the whole receipt. */
+    val splitTooBig: Boolean get() = splits.isNotEmpty() && (restCents ?: 0) < 0
+
+    val canSave: Boolean get() = store.isNotBlank() && totalCents != null && categoryId != null && !splitTooBig
 
     private fun cents(s: String): Long? = Money.parse(s)
 
@@ -97,7 +116,17 @@ data class Draft(
         photos = photos.joinToString("\n"),
         rawText = rawText,
         createdAt = if (createdAt != 0L) createdAt else now,
+        business = business,
+        returnByEpochDay = returnBy?.toEpochDay(),
+        warrantyUntilEpochDay = warrantyUntil?.toEpochDay(),
+        billId = billId,
     )
+
+    /** The parts with an amount, in the order they were added. */
+    fun toSplits(): List<ReceiptSplit> = splits.mapNotNull { s ->
+        val amount = cents(s.amountText)?.takeIf { it > 0 } ?: return@mapNotNull null
+        ReceiptSplit(receiptId = 0, categoryId = s.categoryId, amountCents = amount)
+    }
 
     fun toFillUp(): FillUp? =
         if (!isFillUp) null
@@ -174,6 +203,7 @@ data class Draft(
             fill: FillUp? = null,
             lastOdometer: Int? = null,
             lastFuelType: FuelType? = null,
+            splits: List<ReceiptSplit> = emptyList(),
         ) = Draft(
             receiptId = r.id,
             store = r.store,
@@ -198,6 +228,11 @@ data class Draft(
             fuelType = fill?.type,
             lastOdometer = lastOdometer,
             lastFuelType = lastFuelType,
+            business = r.business,
+            returnBy = r.returnBy,
+            warrantyUntil = r.warrantyUntil,
+            splits = splits.mapIndexed { i, s -> DraftSplit(i.toLong(), s.categoryId, Money.plain(s.amountCents)) },
+            billId = r.billId,
         )
     }
 }

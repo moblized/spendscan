@@ -49,6 +49,7 @@ import com.moblized.spendscan.data.Upload
 import com.moblized.spendscan.ui.theme.LocalSlip
 import com.moblized.spendscan.ui.theme.Type
 import java.io.File
+import java.time.LocalDate
 
 fun quantityPrefix(q: Double): String = when {
     q == 1.0 -> ""
@@ -80,6 +81,11 @@ fun ReceiptDetailScreen(
     modifier: Modifier = Modifier,
     fillUp: FillUp? = null,
     paperless: PaperlessNote? = null,
+    /** How the total shares out by category name, when it was split. */
+    shares: List<Pair<String, Long>> = emptyList(),
+    /** The bill that added it: its name, or empty when that bill's been deleted since. */
+    billName: String? = null,
+    today: LocalDate = LocalDate.now(),
 ) {
     val c = LocalSlip.current
     var confirmDelete by remember { mutableStateOf(false) }
@@ -99,13 +105,22 @@ fun ReceiptDetailScreen(
                 Text(receipt.store, style = Type.title, color = c.ink, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                 Text(receipt.date.full(), style = Type.body, color = c.inkFaded, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(6.dp))
-                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
                     Text(
                         categoryName,
                         style = Type.small,
                         color = c.onHighlighter,
                         modifier = Modifier.background(c.highlighter, RoundedCornerShape(3.dp)).padding(horizontal = 8.dp, vertical = 1.dp),
                     )
+                    if (receipt.business) {
+                        Spacer(Modifier.size(6.dp))
+                        Text(
+                            "Business",
+                            style = Type.small,
+                            color = c.ink,
+                            modifier = Modifier.border(1.dp, c.ink, RoundedCornerShape(3.dp)).padding(horizontal = 8.dp),
+                        )
+                    }
                 }
                 if (items.isNotEmpty()) {
                     SlipRule()
@@ -127,6 +142,17 @@ fun ReceiptDetailScreen(
                     Spacer(Modifier.height(4.dp))
                     Text("Paid with $it", style = Type.small, color = c.inkFaded)
                 }
+                if (shares.size > 1) {
+                    SlipRule()
+                    Text("Split across categories", style = Type.small, color = c.inkFaded)
+                    Spacer(Modifier.height(2.dp))
+                    shares.forEach { (name, cents) -> LeaderRow(name, Money.format(cents), Modifier.padding(vertical = 2.dp)) }
+                }
+                if (receipt.returnBy != null || receipt.warrantyUntil != null) {
+                    SlipRule()
+                    receipt.returnBy?.let { Text(dateLine("Return by", it, today), style = Type.body, color = c.ink) }
+                    receipt.warrantyUntil?.let { Text(dateLine("Warranty until", it, today), style = Type.body, color = c.ink) }
+                }
                 fillUp?.let { fill ->
                     SlipRule()
                     fill.type?.let { LeaderRow("Fuel", it.label, Modifier.padding(vertical = 2.dp)) }
@@ -145,6 +171,14 @@ fun ReceiptDetailScreen(
                     Text("Photo", style = Type.small, color = c.inkFaded)
                     Spacer(Modifier.height(6.dp))
                     PhotoStrip(receipt.photoList.map(photoFile)) { viewing = it }
+                }
+                billName?.let {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        if (it.isBlank()) "Added by a repeating bill." else "Added by your $it bill, which repeats each month.",
+                        style = Type.small,
+                        color = c.inkFaded,
+                    )
                 }
                 paperless?.let {
                     Spacer(Modifier.height(8.dp))

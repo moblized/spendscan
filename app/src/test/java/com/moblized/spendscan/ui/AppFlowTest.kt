@@ -7,6 +7,12 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.MediaStore
 import androidx.compose.ui.test.ComposeTimeoutException
+import com.moblized.spendscan.data.Extras
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.isPopup
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasTestTag
@@ -970,5 +976,110 @@ class AppFlowTest {
     fun exportIsOffWithNothingToExport() {
         tapIcon("Settings")
         waitFor("Nothing to export yet")
+    }
+
+    // Extras: business expenses, bills with no receipt, return reminders and split receipts.
+
+    private val dao get() = app.db.dao()
+
+    private fun noneWithText(text: String) = assertTrue(compose.onAllNodesWithText(text).fetchSemanticsNodes().isEmpty())
+
+    @Test
+    fun aReceiptCanBeSplitMarkedBusinessAndGivenAReturnDate() {
+        val today = LocalDate.now()
+        tap("Add one by hand")
+        waitFor("Add a receipt")
+        field(0).performTextInput("Walmart")
+        field(1).performTextInput("84.20")
+        tap("Groceries")
+        compose.onNodeWithText("Business expense").performScrollTo().performClick()
+
+        compose.onNodeWithText("Split across categories").performScrollTo().performClick()
+        waitFor("Groceries gets the rest: ${money(8420)}")
+        // The part starts on a category the receipt isn't in. Switch it to Home from the list.
+        compose.onNode(SemanticsMatcher("opens the category list") { it.config.getOrNull(SemanticsActions.OnClick)?.label == "Change category" })
+            .performScrollTo().performClick()
+        compose.onNode(hasText("Home") and hasAnyAncestor(isPopup())).performClick()
+        field(2).performTextInput("22")
+        waitFor("Groceries gets the rest: ${money(6220)}")
+
+        compose.onNodeWithText("14 days").performScrollTo().performClick()
+        tap("Save receipt")
+        waitFor("Saved Walmart, ${money(8420)}.")
+
+        val home = runBlocking { dao.categoriesNow() }.first { it.name == "Home" }.id
+        compose.waitUntil(timeoutMillis = 10_000) { runBlocking { dao.allSplitsNow() }.isNotEmpty() }
+        assertEquals(listOf(home to 2200L), runBlocking { dao.allSplitsNow() }.map { it.categoryId to it.amountCents })
+        val saved = runBlocking { dao.receiptsNow() }.single()
+        assertEquals(true, saved.business)
+        assertEquals(today.plusDays(14), saved.returnBy)
+
+        // The month shows the return coming up and the business total.
+        waitFor("Coming up")
+        waitFor("Business")
+        waitFor(businessLine(8420, 8420, today.year, true))
+        tap("Return Walmart")
+        waitFor("Split across categories")
+        waitFor(dateLine("Return by", today.plusDays(14), today))
+        assertEquals(1, compose.onAllNodesWithText(money(6220)).fetchSemanticsNodes().size)
+    }
+
+    @Test
+    fun aBillAddsItsReceiptOnItsDay() {
+        val today = LocalDate.now()
+        tapIcon("Settings")
+        compose.onNodeWithText("Add a bill").performScrollTo().performClick()
+        waitFor("Save bill")
+        field(0).performTextInput("Rent")
+        field(1).performTextInput("1200")
+        // Today's day, so it's due straight away with no question about this month.
+        field(2).performTextInput(today.dayOfMonth.toString())
+        tap("Save bill")
+        waitFor("Saved your Rent bill.")
+        val label = "Rent, on the ${ordinal(today.dayOfMonth)}"
+        waitFor(label)
+
+        compose.waitUntil(timeoutMillis = 10_000) { runBlocking { dao.receiptsNow() }.isNotEmpty() }
+        val added = runBlocking { dao.receiptsNow() }.single()
+        assertEquals("Rent", added.store)
+        assertEquals(120_000L, added.totalCents)
+        assertEquals(today, added.date)
+        assertEquals("Home", runBlocking { dao.categoriesNow() }.first { it.id == added.categoryId }.name)
+
+        // Coming back to the app doesn't add it again.
+        scenario.recreate()
+        waitFor(label)
+        compose.waitForIdle()
+        assertEquals(1, runBlocking { dao.receiptsNow() }.size)
+
+        // It can be changed, then deleted; the receipt it added stays.
+        tap(label)
+        waitFor("Change bill")
+        tapIcon("Delete bill")
+        tap("Delete")
+        waitFor("Deleted your Rent bill. The receipts it added stay.")
+        waitGone(label)
+        assertEquals(1, runBlocking { dao.receiptsNow() }.size)
+    }
+
+    @Test
+    fun extrasCanBeSwitchedOffInSettings() {
+        tapIcon("Settings")
+        waitFor("Extras")
+        waitFor("Export business expenses")
+        for (name in listOf("Business expenses", "Bills with no receipt", "Return reminders", "Split receipts")) {
+            compose.onNodeWithText(name).performScrollTo().performClick()
+        }
+        compose.waitUntil(timeoutMillis = 5_000) { app.prefs.extras.value == Extras(business = false, bills = false, reminders = false, splits = false) }
+        waitGone("Add a bill")
+        waitGone("Export business expenses")
+
+        scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        tap("Add one by hand")
+        waitFor("Add a receipt")
+        compose.waitForIdle()
+        noneWithText("Business expense")
+        noneWithText("Split across categories")
+        noneWithText("Return by")
     }
 }

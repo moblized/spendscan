@@ -141,4 +141,61 @@ class DatabaseTest {
         assertEquals(other.id, dao.receiptNow(id)!!.categoryId)
         assertEquals(DEFAULT_CATEGORIES.size, dao.categoriesNow().size)
     }
+
+    @Test
+    fun splitsCountTowardTheirCategories() = runTest {
+        val id = dao.saveReceipt(receipt(total = 8_420), emptyList(), splits = listOf(ReceiptSplit(receiptId = 0, categoryId = 2, amountCents = 2_200)))
+        assertEquals(6_220L, dao.categorySpent(1, day, day))
+        assertEquals(2_200L, dao.categorySpent(2, day, day))
+        // Saving again replaces the parts.
+        dao.saveReceipt(dao.receiptNow(id)!!, emptyList(), splits = listOf(ReceiptSplit(receiptId = 0, categoryId = 3, amountCents = 420)))
+        assertEquals(listOf(3L to 420L), dao.splitsNow(id).map { it.categoryId to it.amountCents })
+        assertEquals(0L, dao.categorySpent(2, day, day))
+        assertEquals(1, dao.splitsBetween(day, day).first().size)
+        assertEquals(0, dao.splitsBetween(day + 1, day + 9).first().size)
+
+        // Removing a category moves its parts to the fallback, like its receipts.
+        val cats = dao.categoriesNow()
+        val fallback = cats.last()
+        dao.removeCategory(cats.first { it.id == 3L }, fallback.id)
+        assertEquals(listOf(fallback.id), dao.splitsNow(id).map { it.categoryId })
+
+        dao.deleteReceipt(id)
+        assertEquals(0, dao.allSplitsNow().size)
+    }
+
+    @Test
+    fun businessAndDatesAreFound() = runTest {
+        dao.saveReceipt(receipt(total = 3_000).copy(business = true, returnByEpochDay = day + 30), emptyList())
+        dao.saveReceipt(receipt(total = 1_200).copy(warrantyUntilEpochDay = day - 1), emptyList())
+        assertEquals(3_000L, dao.businessSpent(day, day).first())
+        assertEquals(listOf(3_000L), dao.businessReceiptsNow().map { it.totalCents })
+        assertEquals(listOf(3_000L), dao.receiptsWithDatesAheadNow(day).map { it.totalCents })
+        assertEquals(listOf(3_000L), dao.receiptsWithDatesAhead(day).first().map { it.totalCents })
+    }
+
+    @Test
+    fun aBillAddsItsReceiptsOnce() = runTest {
+        val start = LocalDate.of(2026, 9, 1)
+        val id = dao.insertBill(Bill(name = "Rent", amountCents = 120_000, categoryId = 2, dayOfMonth = 1, startEpochDay = start.toEpochDay()))
+        val bill = dao.billNow(id)!!
+        val today = LocalDate.of(2026, 11, 2)
+        val days = Bills.due(bill, today)
+        dao.addBillReceipts(bill, days.map { Bills.receipt(bill, it, now = 1) })
+        assertEquals(3, dao.receiptRows().first().size)
+        assertEquals(LocalDate.of(2026, 11, 1).toEpochDay(), dao.billNow(id)!!.lastAddedEpochDay)
+        // Nothing more is due until December.
+        assertEquals(emptyList<LocalDate>(), Bills.due(dao.billNow(id)!!, today))
+        assertEquals(listOf(id), dao.receiptRows().first().map { it.receipt.billId }.distinct())
+
+        // Removing the bill's category moves the bill too.
+        val fallback = dao.categoriesNow().last()
+        dao.removeCategory(dao.categoriesNow().first { it.id == 2L }, fallback.id)
+        assertEquals(fallback.id, dao.billNow(id)!!.categoryId)
+
+        // Deleting the bill keeps the receipts it already added.
+        dao.deleteBill(id)
+        assertNull(dao.billNow(id))
+        assertEquals(3, dao.receiptRows().first().size)
+    }
 }

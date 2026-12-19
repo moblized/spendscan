@@ -25,6 +25,12 @@ import com.moblized.spendscan.calc.CalcKey
 import com.moblized.spendscan.calc.CalcState
 import com.moblized.spendscan.calc.Calculator
 import com.moblized.spendscan.data.Category
+import com.moblized.spendscan.data.Bills
+import com.moblized.spendscan.data.Extras
+import com.moblized.spendscan.data.ReminderKind
+import com.moblized.spendscan.data.Reminder
+import com.moblized.spendscan.data.DraftSplit
+import com.moblized.spendscan.data.Bill
 import com.moblized.spendscan.data.Draft
 import com.moblized.spendscan.data.FillUp
 import com.moblized.spendscan.data.FillUpRow
@@ -510,6 +516,104 @@ class ScreenshotTest {
                     Image(painterResource(fg), null, Modifier.fillMaxSize())
                 }
             }
+        }
+    }
+
+    // Extras: business expenses, bills with no receipt, return reminders and split receipts.
+
+    private val rent = Bill(id = 3, name = "Rent", amountCents = 145_000, categoryId = 4, dayOfMonth = 1, startEpochDay = nov.minusMonths(2).atDay(1).toEpochDay(), lastAddedEpochDay = nov.atDay(1).toEpochDay())
+    private val phone = Bill(id = 4, name = "Phone", amountCents = 8_500, categoryId = 8, dayOfMonth = 28, startEpochDay = nov.minusMonths(1).atDay(1).toEpochDay(), lastAddedEpochDay = nov.minusMonths(1).atDay(28).toEpochDay(), business = true)
+
+    @Test
+    @Config(qualifiers = "w412dp-h1500dp-xxhdpi")
+    fun settingsExtras() = shoot("40_settings_extras") {
+        Column(Modifier.fillMaxSize()) {
+            SettingsScreen(
+                ThemeChoice.SYSTEM, {}, 14, {}, "1.0.30", null, {},
+                ServerConfig(), {}, emptyList(), null, {}, Modifier.weight(1f),
+                today = today,
+                extras = Extras(reminders = false),
+                bills = listOf(rent, phone),
+            )
+        }
+    }
+
+    @Test
+    fun billChange() = shoot("41_bill") {
+        BillScreen(phone, cats, showBusiness = true, today = today, onSave = { _, _ -> }, onDelete = {}, onBack = {})
+    }
+
+    @Test
+    fun billNew() = shoot("42_bill_new", dark = true) {
+        BillScreen(null, cats, showBusiness = true, today = today, onSave = { _, _ -> }, onDelete = {}, onBack = {})
+    }
+
+    private val splitDraft = parsedDraft.copy(
+        categoryId = 1,
+        business = true,
+        splits = listOf(DraftSplit(0, 4, "12.99"), DraftSplit(1, 5, "4.99")),
+        returnBy = parsedDraft.date.plusDays(30),
+    )
+
+    @Test
+    @Config(qualifiers = "w412dp-h1700dp-xxhdpi")
+    fun reviewExtras() = shoot("43_review_split") {
+        ReviewScreen(splitDraft, cats, { File(it) }, {}, {}, {})
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h1700dp-xxhdpi")
+    fun reviewSplitTooBig() = shoot("44_review_split_too_big", dark = true) {
+        ReviewScreen(splitDraft.copy(splits = listOf(DraftSplit(0, 4, "40.00")), returnBy = null, warrantyUntil = today.plusYears(2).minusDays(3)), cats, { File(it) }, {}, {}, {})
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h1200dp-xxhdpi")
+    fun detailExtras() = shoot("45_detail_split") {
+        ReceiptDetailScreen(
+            detailReceipt.copy(business = true, returnByEpochDay = today.plusDays(3).toEpochDay(), warrantyUntilEpochDay = today.plusYears(1).toEpochDay()),
+            detailItems,
+            "Dining out",
+            { File(it) },
+            {},
+            {},
+            {},
+            shares = listOf("Dining out" to 4810L, "Work" to 2000L),
+            today = today,
+        )
+    }
+
+    @Test
+    fun detailBill() = shoot("46_detail_bill") {
+        ReceiptDetailScreen(Bills.receipt(rent, nov.atDay(1), 0).copy(id = 30), emptyList(), "Home", { File(it) }, {}, {}, {}, billName = "Rent", today = today)
+    }
+
+    @Test
+    @Config(qualifiers = "w412dp-h1500dp-xxhdpi")
+    fun monthExtras() = shoot("47_month_extras") {
+        val withBusiness = receipts.map { if (it.id == 2L || it.id == 10L) it.copy(business = true) else it }
+        Column(Modifier.fillMaxSize()) {
+            MonthScreen(
+                MonthSummary.of(nov, withBusiness, emptyList(), cats, 150000, today),
+                animateIn = false, onPrinted = {}, onPrev = {}, onNext = {}, onCategory = {}, onStore = {}, onDay = {},
+                onAllReceipts = {}, onScan = {}, onAddByHand = {}, modifier = Modifier.weight(1f),
+                comingUp = listOf(
+                    Reminder(13, "Target", ReminderKind.RETURN, today.plusDays(1), 1),
+                    Reminder(5, "Home Depot", ReminderKind.RETURN, today.plusDays(9), 9),
+                    Reminder(9, "CVS", ReminderKind.WARRANTY, today.plusDays(26), 26),
+                ),
+                businessYearCents = 184_210,
+            )
+            BottomBar(Tab.MONTH, {}, {})
+        }
+    }
+
+    @Test
+    fun receiptsBusiness() = shoot("48_receipts_business") {
+        val business = rows.filter { it.receipt.store == "Shell" }.map { it.copy(receipt = it.receipt.copy(business = true)) }
+        Column(Modifier.fillMaxSize()) {
+            ReceiptsScreen(business, null, ReceiptFilter(business = true), cats, true, {}, {}, {}, {}, Modifier.weight(1f), showBusiness = true)
+            BottomBar(Tab.RECEIPTS, {}, {})
         }
     }
 }

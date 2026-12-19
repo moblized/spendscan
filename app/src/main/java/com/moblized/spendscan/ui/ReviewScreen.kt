@@ -23,6 +23,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -37,18 +39,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.moblized.spendscan.R
 import com.moblized.spendscan.data.Category
 import com.moblized.spendscan.data.Draft
 import com.moblized.spendscan.data.DraftItem
+import com.moblized.spendscan.data.DraftSplit
+import com.moblized.spendscan.data.Extras
 import com.moblized.spendscan.data.FuelType
 import com.moblized.spendscan.data.FuelUnits
 import com.moblized.spendscan.data.Money
+import com.moblized.spendscan.data.Reminders
 import com.moblized.spendscan.parse.ReceiptField
 import com.moblized.spendscan.ui.theme.LocalSlip
 import com.moblized.spendscan.ui.theme.Type
@@ -69,6 +76,7 @@ fun ReviewScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     onCalculator: () -> Unit = {},
+    extras: Extras = Extras(),
 ) {
     val c = LocalSlip.current
     var pickingDate by remember { mutableStateOf(false) }
@@ -155,6 +163,15 @@ fun ReviewScreen(
                         Chip(cat.name, draft.categoryId == cat.id, { onChange(draft.copy(categoryId = cat.id)) }, onPaper = true)
                     }
                 }
+                // Shown when it's switched on, or when this receipt already uses it.
+                if (extras.business || draft.business) {
+                    Spacer(Modifier.height(10.dp))
+                    Chip("Business expense", draft.business, { onChange(draft.copy(business = !draft.business)) }, onPaper = true)
+                }
+                if (extras.splits || draft.splits.isNotEmpty()) {
+                    SlipRule()
+                    SplitEditor(draft, categories, onChange)
+                }
 
                 val fuelCategory = categories.firstOrNull { it.id == draft.categoryId }?.name.orEmpty().let {
                     it.contains("gas", ignoreCase = true) || it.contains("fuel", ignoreCase = true)
@@ -186,6 +203,11 @@ fun ReviewScreen(
                     PaperButton("Add tax, tip, payment or a note", { showExtras = true }, Modifier.fillMaxWidth())
                 }
 
+                if (extras.reminders || draft.returnBy != null || draft.warrantyUntil != null) {
+                    SlipRule()
+                    DatesEditor(draft, onChange)
+                }
+
                 if (!draft.rawText.isNullOrBlank()) {
                     Spacer(Modifier.height(10.dp))
                     Text(
@@ -207,6 +229,7 @@ fun ReviewScreen(
                         draft.store.isBlank() && draft.totalCents == null -> "Add the store and total to save."
                         draft.store.isBlank() -> "Add the store to save."
                         draft.totalCents == null -> "Add the total to save."
+                        draft.splitTooBig -> "The split parts come to more than the total."
                         else -> "Pick a category to save."
                     },
                     style = Type.small,
@@ -225,6 +248,134 @@ fun ReviewScreen(
             onChange(draft.copy(date = it, unsure = draft.unsure - ReceiptField.DATE))
             pickingDate = false
         }, onDismiss = { pickingDate = false })
+    }
+}
+
+/** Parts of the total going to other categories. The receipt's own category gets the rest. */
+@Composable
+private fun SplitEditor(draft: Draft, categories: List<Category>, onChange: (Draft) -> Unit) {
+    val c = LocalSlip.current
+    val mainName = categories.firstOrNull { it.id == draft.categoryId }?.name ?: "Its category"
+    fun nextPart(): DraftSplit? {
+        val used = draft.splits.map { it.categoryId }.toSet() + listOfNotNull(draft.categoryId)
+        val cat = categories.firstOrNull { it.id !in used } ?: categories.firstOrNull { it.id != draft.categoryId } ?: return null
+        return DraftSplit((draft.splits.maxOfOrNull { it.key } ?: -1) + 1, cat.id)
+    }
+    if (draft.splits.isEmpty()) {
+        PaperButton("Split across categories", { nextPart()?.let { onChange(draft.copy(splits = listOf(it))) } }, Modifier.fillMaxWidth())
+        return
+    }
+    Text("Split across categories", style = Type.small, color = c.inkFaded)
+    Spacer(Modifier.height(4.dp))
+    draft.splits.forEach { part ->
+        fun change(changed: DraftSplit) = onChange(draft.copy(splits = draft.splits.map { if (it.key == part.key) changed else it }))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CategoryMenu(categories, part.categoryId, { change(part.copy(categoryId = it)) }, Modifier.weight(1f))
+            Spacer(Modifier.width(6.dp))
+            PaperField("", part.amountText, { change(part.copy(amountText = it)) }, Modifier.width(92.dp), keyboardType = KeyboardType.Decimal, placeholder = "0.00")
+            IconButton(onClick = { onChange(draft.copy(splits = draft.splits.filterNot { it.key == part.key })) }, modifier = Modifier.size(36.dp)) {
+                val name = categories.firstOrNull { it.id == part.categoryId }?.name.orEmpty()
+                Icon(painterResource(R.drawable.ic_close), "Remove the $name part", tint = c.inkFaded, modifier = Modifier.size(18.dp))
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+    }
+    val rest = splitRestText(mainName, draft.restCents)
+    if (draft.splitTooBig) {
+        Text(
+            rest,
+            style = Type.small,
+            color = c.onHighlighter,
+            modifier = Modifier.background(c.highlighter, RoundedCornerShape(3.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+        )
+    } else {
+        Text(rest, style = Type.small, color = c.inkFaded)
+    }
+    Spacer(Modifier.height(6.dp))
+    PaperButton("Add a part", { nextPart()?.let { onChange(draft.copy(splits = draft.splits + it)) } }, Modifier.fillMaxWidth())
+}
+
+/** A category picked from a list that drops down, for where a row of chips won't fit. */
+@Composable
+private fun CategoryMenu(categories: List<Category>, selected: Long, onPick: (Long) -> Unit, modifier: Modifier = Modifier) {
+    val c = LocalSlip.current
+    var open by remember { mutableStateOf(false) }
+    val name = categories.firstOrNull { it.id == selected }?.name ?: "Pick one"
+    Box(modifier) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(c.paperShade, RoundedCornerShape(4.dp))
+                .clickable(role = Role.DropdownList, onClickLabel = "Change category") { open = true }
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(name, style = Type.body, color = c.ink, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+            Icon(painterResource(R.drawable.ic_forward), null, tint = c.inkFaded, modifier = Modifier.size(16.dp).rotate(90f))
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }, containerColor = c.paper) {
+            categories.forEach { cat ->
+                DropdownMenuItem(
+                    text = { Text(cat.name, style = Type.body, color = c.ink) },
+                    onClick = {
+                        open = false
+                        onPick(cat.id)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/** Return-by and warranty dates, picked from the usual lengths or the calendar. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DatesEditor(draft: Draft, onChange: (Draft) -> Unit) {
+    val c = LocalSlip.current
+    var picking by remember { mutableStateOf<String?>(null) }
+    val bought = draft.date
+
+    @Composable
+    fun Choices(label: String, current: LocalDate?, presets: List<Pair<String, LocalDate>>, set: (LocalDate?) -> Unit) {
+        Text(label, style = Type.small, color = c.inkFaded)
+        Spacer(Modifier.height(4.dp))
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Chip("None", current == null, { set(null) }, onPaper = true)
+            presets.forEach { (name, day) -> Chip(name, current == day, { set(day) }, onPaper = true) }
+            val custom = current != null && presets.none { it.second == current }
+            val customName = current?.let { if (it.year == bought.year) it.short() else it.full() }
+            Chip(if (custom) customName!! else "Pick a date", custom, { picking = label }, onPaper = true)
+        }
+    }
+
+    Choices(
+        "Return by",
+        draft.returnBy,
+        listOf("14 days" to bought.plusDays(14), "30 days" to bought.plusDays(30), "90 days" to bought.plusDays(90)),
+    ) { onChange(draft.copy(returnBy = it)) }
+    Spacer(Modifier.height(10.dp))
+    Choices(
+        "Warranty until",
+        draft.warrantyUntil,
+        listOf("1 year" to bought.plusYears(1), "2 years" to bought.plusYears(2), "3 years" to bought.plusYears(3)),
+    ) { onChange(draft.copy(warrantyUntil = it)) }
+    Spacer(Modifier.height(6.dp))
+    Text(
+        "You get a reminder ${Reminders.RETURN_NOTICE} days before a return date, and a month before a warranty ends.",
+        style = Type.small,
+        color = c.inkFaded,
+    )
+
+    picking?.let { which ->
+        val isReturn = which == "Return by"
+        PickDate(
+            (if (isReturn) draft.returnBy else draft.warrantyUntil) ?: if (isReturn) bought.plusDays(30) else bought.plusYears(1),
+            onPick = {
+                onChange(if (isReturn) draft.copy(returnBy = it) else draft.copy(warrantyUntil = it))
+                picking = null
+            },
+            onDismiss = { picking = null },
+        )
     }
 }
 
